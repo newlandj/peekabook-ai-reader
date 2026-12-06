@@ -9,23 +9,25 @@ interface StarterPageSpec {
 
 const STARTER_BOOK_ID = 'sample-pip-the-little-fox';
 
+const BASE = import.meta.env.BASE_URL || '/';
+
 const STARTER_PAGES: StarterPageSpec[] = [
   {
-    illustrationSrc: '/src/assets/images/starter_fox_meadow_1796526321290.jpg',
+    illustrationSrc: `${BASE}src/assets/images/starter_fox_meadow_1796526321290.jpg`,
     lines: [
       'Pip is a red fox in a blue hat.',
       'He sits by a cat under a big oak tree.',
     ],
   },
   {
-    illustrationSrc: '/src/assets/images/starter_boat_pond_1796526321366.jpg',
+    illustrationSrc: `${BASE}src/assets/images/starter_boat_pond_1796526321366.jpg`,
     lines: [
       'Pip and the white sheep sail in a boat.',
       'They glide past green frogs on the pond.',
     ],
   },
   {
-    illustrationSrc: '/src/assets/images/starter_moon_nap_1796526321709.jpg',
+    illustrationSrc: `${BASE}src/assets/images/starter_moon_nap_1796526321709.jpg`,
     lines: [
       'Night falls and the gold moon glows.',
       'Pip curls up on the soft hill for a nap.',

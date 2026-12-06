@@ -3,12 +3,12 @@ import { env, pipeline, type AutomaticSpeechRecognitionPipeline } from '@hugging
 env.allowLocalModels = false;
 
 if (env.backends?.onnx?.wasm) {
-  const origin = self.location.origin;
+  const baseUrl = new URL(import.meta.env.BASE_URL || '/', self.location.origin).href;
   const hasWebGPU = typeof navigator !== 'undefined' && 'gpu' in navigator;
   const suffix = hasWebGPU ? '.asyncify' : '';
   env.backends.onnx.wasm.wasmPaths = {
-    mjs: `${origin}/ort/ort-wasm-simd-threaded${suffix}.mjs`,
-    wasm: `${origin}/ort/ort-wasm-simd-threaded${suffix}.wasm`,
+    mjs: new URL(`ort/ort-wasm-simd-threaded${suffix}.mjs`, baseUrl).href,
+    wasm: new URL(`ort/ort-wasm-simd-threaded${suffix}.wasm`, baseUrl).href,
   };
   env.backends.onnx.wasm.numThreads = self.crossOriginIsolated ? 2 : 1;
 }

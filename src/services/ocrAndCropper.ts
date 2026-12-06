@@ -7,11 +7,11 @@ let progressSubscriber: ((pct: number, status: string) => void) | null = null;
 
 async function getOcrWorker(): Promise<Worker> {
   if (!workerPromise) {
-    const origin = window.location.origin;
+    const baseUrl = new URL(import.meta.env.BASE_URL || '/', window.location.origin).href;
     workerPromise = createWorker('eng', 1, {
-      workerPath: `${origin}/tesseract/worker.min.js`,
-      corePath: `${origin}/tesseract`,
-      langPath: `${origin}/tessdata`,
+      workerPath: new URL('tesseract/worker.min.js', baseUrl).href,
+      corePath: new URL('tesseract', baseUrl).href,
+      langPath: new URL('tessdata', baseUrl).href,
       gzip: true,
       logger: (msg) => {
         if (progressSubscriber && typeof msg.progress === 'number') {

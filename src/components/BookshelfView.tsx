@@ -138,7 +138,7 @@ export function BookshelfView({
             <div className="rounded-3xl bg-white border border-[#E5E2DC] p-5 sm:p-6 shadow-sm space-y-4">
               <div className="aspect-[4/3] rounded-2xl overflow-hidden bg-[#F3EFE6] border border-[#E5E2DC]">
                 <img
-                  src="/src/assets/images/starter_fox_meadow_1796526321290.jpg"
+                  src={`${import.meta.env.BASE_URL || '/'}src/assets/images/starter_fox_meadow_1796526321290.jpg`}
                   alt="Illustration of a red fox and striped cat reading under an oak tree"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
