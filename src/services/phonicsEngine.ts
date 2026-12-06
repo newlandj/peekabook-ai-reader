@@ -21,90 +21,99 @@ const TRIGRAPHS: Record<string, { soundSpeak: string; label: string }> = {
   ing: { soundSpeak: 'ing', label: '-ing' },
   ang: { soundSpeak: 'ang', label: '-ang' },
   ong: { soundSpeak: 'awng', label: '-ong' },
-  ung: { soundSpeak: 'uhng', label: '-ung' },
+  ung: { soundSpeak: 'ung', label: '-ung' },
   ank: { soundSpeak: 'ank', label: '-ank' },
   ink: { soundSpeak: 'ink', label: '-ink' },
-  unk: { soundSpeak: 'uhnk', label: '-unk' },
+  unk: { soundSpeak: 'unk', label: '-unk' },
   all: { soundSpeak: 'awl', label: '-all' },
   air: { soundSpeak: 'air', label: '/air/' },
-  ear: { soundSpeak: 'eer', label: '/ear/' },
+  ear: { soundSpeak: 'ear', label: '/ear/' },
   are: { soundSpeak: 'air', label: '/air/' },
   ore: { soundSpeak: 'or', label: '/or/' },
   oor: { soundSpeak: 'or', label: '/or/' },
 };
 
 const DIGRAPHS: Record<string, { soundSpeak: string; label: string }> = {
-  sh: { soundSpeak: 'shhh', label: '/sh/' },
+  sh: { soundSpeak: 'shuh', label: '/sh/' },
   ch: { soundSpeak: 'chuh', label: '/ch/' },
   th: { soundSpeak: 'thuh', label: '/th/' },
   wh: { soundSpeak: 'wuh', label: '/wh/' },
-  ph: { soundSpeak: 'fff', label: '/f/' },
+  ph: { soundSpeak: 'fuh', label: '/f/' },
   ck: { soundSpeak: 'kuh', label: '/k/' },
-  ng: { soundSpeak: 'nng', label: '/ng/' },
+  ng: { soundSpeak: 'ung', label: '/ng/' },
   qu: { soundSpeak: 'kwuh', label: '/kw/' },
-  kn: { soundSpeak: 'nnn', label: '/n/' },
-  wr: { soundSpeak: 'rrr', label: '/r/' },
+  kn: { soundSpeak: 'nuh', label: '/n/' },
+  wr: { soundSpeak: 'ruh', label: '/r/' },
   // Vowel teams & diphthongs
-  ee: { soundSpeak: 'eee', label: 'long e' },
-  ea: { soundSpeak: 'eee', label: 'long e' },
+  ee: { soundSpeak: 'e', label: 'long e' },
+  ea: { soundSpeak: 'e', label: 'long e' },
   oa: { soundSpeak: 'oh', label: 'long o' },
   ai: { soundSpeak: 'ay', label: 'long a' },
   ay: { soundSpeak: 'ay', label: 'long a' },
-  oo: { soundSpeak: 'ooo', label: '/oo/' },
+  oo: { soundSpeak: 'ooh', label: '/oo/' },
   ou: { soundSpeak: 'ow', label: '/ow/' },
-  ow: { soundSpeak: 'oh', label: '/ow/' },
+  ow: { soundSpeak: 'ow', label: '/ow/' },
   oi: { soundSpeak: 'oy', label: '/oy/' },
   oy: { soundSpeak: 'oy', label: '/oy/' },
   au: { soundSpeak: 'aw', label: '/aw/' },
   aw: { soundSpeak: 'aw', label: '/aw/' },
-  ew: { soundSpeak: 'ooo', label: '/oo/' },
+  ew: { soundSpeak: 'ooh', label: '/oo/' },
   ie: { soundSpeak: 'eye', label: 'long i' },
-  ue: { soundSpeak: 'ooo', label: '/oo/' },
-  ey: { soundSpeak: 'eee', label: 'long e' },
+  ue: { soundSpeak: 'ooh', label: '/oo/' },
+  ey: { soundSpeak: 'e', label: 'long e' },
   // R-controlled vowels
-  ar: { soundSpeak: 'ar', label: '/ar/' },
+  ar: { soundSpeak: 'are', label: '/ar/' },
   or: { soundSpeak: 'or', label: '/or/' },
-  er: { soundSpeak: 'er', label: '/er/' },
-  ir: { soundSpeak: 'er', label: '/er/' },
-  ur: { soundSpeak: 'er', label: '/er/' },
+  er: { soundSpeak: 'err', label: '/er/' },
+  ir: { soundSpeak: 'err', label: '/er/' },
+  ur: { soundSpeak: 'err', label: '/er/' },
 };
 
 const SINGLE_SOUNDS: Record<string, { soundSpeak: string; label: string }> = {
-  a: { soundSpeak: 'aah', label: 'short a' },
+  a: { soundSpeak: 'ah', label: 'short a' },
   b: { soundSpeak: 'buh', label: '/b/' },
   c: { soundSpeak: 'kuh', label: '/k/' },
   d: { soundSpeak: 'duh', label: '/d/' },
   e: { soundSpeak: 'eh', label: 'short e' },
-  f: { soundSpeak: 'fff', label: '/f/' },
+  f: { soundSpeak: 'fuh', label: '/f/' },
   g: { soundSpeak: 'guh', label: '/g/' },
   h: { soundSpeak: 'huh', label: '/h/' },
   i: { soundSpeak: 'ih', label: 'short i' },
   j: { soundSpeak: 'juh', label: '/j/' },
   k: { soundSpeak: 'kuh', label: '/k/' },
-  l: { soundSpeak: 'lll', label: '/l/' },
-  m: { soundSpeak: 'mmm', label: '/m/' },
-  n: { soundSpeak: 'nnn', label: '/n/' },
+  l: { soundSpeak: 'luh', label: '/l/' },
+  m: { soundSpeak: 'muh', label: '/m/' },
+  n: { soundSpeak: 'nuh', label: '/n/' },
   o: { soundSpeak: 'aw', label: 'short o' },
   p: { soundSpeak: 'puh', label: '/p/' },
   q: { soundSpeak: 'kwuh', label: '/kw/' },
-  r: { soundSpeak: 'rrr', label: '/r/' },
-  s: { soundSpeak: 'sss', label: '/s/' },
+  r: { soundSpeak: 'ruh', label: '/r/' },
+  s: { soundSpeak: 'suh', label: '/s/' },
   t: { soundSpeak: 'tuh', label: '/t/' },
   u: { soundSpeak: 'uh', label: 'short u' },
-  v: { soundSpeak: 'vvv', label: '/v/' },
+  v: { soundSpeak: 'vuh', label: '/v/' },
   w: { soundSpeak: 'wuh', label: '/w/' },
-  x: { soundSpeak: 'ks', label: '/ks/' },
+  x: { soundSpeak: 'kuhs', label: '/ks/' },
   y: { soundSpeak: 'yuh', label: '/y/' },
-  z: { soundSpeak: 'zzz', label: '/z/' },
+  z: { soundSpeak: 'zuh', label: '/z/' },
 };
 
 const LONG_VOWELS: Record<string, { soundSpeak: string; label: string }> = {
   a: { soundSpeak: 'ay', label: 'long a' },
-  e: { soundSpeak: 'eee', label: 'long e' },
+  e: { soundSpeak: 'e', label: 'long e' },
   i: { soundSpeak: 'eye', label: 'long i' },
   o: { soundSpeak: 'oh', label: 'long o' },
-  u: { soundSpeak: 'yoo', label: 'long u' },
+  u: { soundSpeak: 'you', label: 'long u' },
 };
+
+const LONG_O_OW_WORDS = new Set([
+  'bow', 'bows', 'blow', 'blows', 'blown', 'crow', 'flow', 'flows',
+  'glow', 'glows', 'glowed', 'grow', 'grows', 'grown', 'know', 'knows',
+  'known', 'low', 'mow', 'row', 'rows', 'show', 'shows', 'shown',
+  'slow', 'slows', 'snow', 'snows', 'throw', 'throws', 'thrown',
+  'meadow', 'meadows', 'yellow', 'window', 'windows', 'pillow', 'pillows',
+  'follow', 'follows', 'shadow', 'shadows', 'rainbow', 'rainbows',
+]);
 
 const VOWELS = new Set(['a', 'e', 'i', 'o', 'u']);
 const CONSONANTS = new Set('bcdfghjklmnpqrstvwxyz'.split(''));
@@ -131,7 +140,7 @@ export function segmentWordPhonics(rawWord: string): {
 
   const isSightWord = SIGHT_WORDS.has(clean);
 
-  // Very short sight words like "a", "I", "the", "to"
+  // Very short sight words like "a", "I"
   if (clean.length === 1) {
     if (clean === 'a') {
       return {
@@ -147,6 +156,36 @@ export function segmentWordPhonics(rawWord: string): {
     }
   }
 
+  // Special common sight words with irregular vowel sounds
+  if (clean === 'the') {
+    return {
+      chunks: [
+        { letters: 'th', soundSpeak: 'thuh', label: '/th/' },
+        { letters: 'e', soundSpeak: 'uh', label: 'schwa' },
+      ],
+      isSightWord: true,
+    };
+  }
+  if (clean === 'they') {
+    return {
+      chunks: [
+        { letters: 'th', soundSpeak: 'thuh', label: '/th/' },
+        { letters: 'ey', soundSpeak: 'ay', label: 'long a' },
+      ],
+      isSightWord: true,
+    };
+  }
+  if (clean === 'said') {
+    return {
+      chunks: [
+        { letters: 's', soundSpeak: 'suh', label: '/s/' },
+        { letters: 'ai', soundSpeak: 'eh', label: 'short e' },
+        { letters: 'd', soundSpeak: 'duh', label: '/d/' },
+      ],
+      isSightWord: true,
+    };
+  }
+
   // Detect magic silent-e pattern at word end (e.g., "cake", "make", "home", "bike", "time")
   const hasMagicE =
     clean.length >= 4 &&
@@ -160,6 +199,16 @@ export function segmentWordPhonics(rawWord: string): {
   let i = 0;
 
   while (i < clean.length) {
+    // Handle consonant + -le ending (e.g., "little", "apple", "turtle")
+    if (i === clean.length - 2 && clean.slice(i) === 'le' && i >= 2 && CONSONANTS.has(clean[i - 1])) {
+      chunks.push({
+        letters: 'le',
+        soundSpeak: 'ul',
+        label: '-le',
+      });
+      break;
+    }
+
     // Handle magic-e penultimate vowel + consonant + silent e
     if (hasMagicE && i === clean.length - 3) {
       const v = clean[i];
@@ -196,6 +245,15 @@ export function segmentWordPhonics(rawWord: string): {
     // Check 2-letter digraphs / vowel teams / r-controlled
     if (i + 2 <= clean.length) {
       const di = clean.slice(i, i + 2);
+      if (di === 'ow' && LONG_O_OW_WORDS.has(clean)) {
+        chunks.push({
+          letters: 'ow',
+          soundSpeak: 'oh',
+          label: 'long o',
+        });
+        i += 2;
+        continue;
+      }
       if (DIGRAPHS[di]) {
         chunks.push({
           letters: di,
@@ -226,7 +284,7 @@ export function segmentWordPhonics(rawWord: string): {
         if (clean.length <= 3 && !clean.slice(0, i).split('').some((c) => VOWELS.has(c))) {
           chunks.push({ letters: 'y', soundSpeak: 'eye', label: 'long i' });
         } else {
-          chunks.push({ letters: 'y', soundSpeak: 'eee', label: 'long e' });
+          chunks.push({ letters: 'y', soundSpeak: 'e', label: 'long e' });
         }
         i += 1;
         continue;
@@ -235,7 +293,7 @@ export function segmentWordPhonics(rawWord: string): {
 
     // Soft c / g before e, i, y
     if (ch === 'c' && (next === 'e' || next === 'i' || next === 'y')) {
-      chunks.push({ letters: 'c', soundSpeak: 'sss', label: 'soft /s/' });
+      chunks.push({ letters: 'c', soundSpeak: 'suh', label: 'soft /s/' });
       i += 1;
       continue;
     }
@@ -265,18 +323,73 @@ export function segmentWordPhonics(rawWord: string): {
     i += 1;
   }
 
-  // Merge overly tiny silent trailing 'e' in sight words like "the"
-  if (clean === 'the') {
-    return {
-      chunks: [
-        { letters: 'th', soundSpeak: 'thuh', label: '/th/' },
-        { letters: 'e', soundSpeak: 'uh', label: 'schwa' },
-      ],
-      isSightWord: true,
-    };
+  return { chunks, isSightWord };
+}
+
+export interface WordSliceSegment {
+  text: string;
+  chunkIndex: number | null;
+}
+
+/**
+ * Splits a displayed word (preserving original casing and punctuation)
+ * into segments aligned 1-to-1 with its phonics chunks for inline highlighting.
+ */
+export function splitWordByPhonicsChunks(
+  displayWord: string,
+  chunks: PhonicsChunk[]
+): WordSliceSegment[] {
+  if (!displayWord || chunks.length === 0) {
+    return [{ text: displayWord, chunkIndex: null }];
   }
 
-  return { chunks, isSightWord };
+  const alphaIndices: number[] = [];
+  for (let idx = 0; idx < displayWord.length; idx++) {
+    if (/[a-zA-Z]/.test(displayWord[idx])) {
+      alphaIndices.push(idx);
+    }
+  }
+
+  const chunkAlphaLengths = chunks.map(
+    (c) => c.letters.replace(/[^a-zA-Z]/g, '').length
+  );
+  const totalChunkAlpha = chunkAlphaLengths.reduce((acc, n) => acc + n, 0);
+
+  if (alphaIndices.length === 0 || totalChunkAlpha !== alphaIndices.length) {
+    return [{ text: displayWord, chunkIndex: 0 }];
+  }
+
+  const segments: WordSliceSegment[] = [];
+  let cursor = 0;
+  let alphaPos = 0;
+
+  chunkAlphaLengths.forEach((len, chunkIdx) => {
+    if (len <= 0) return;
+    const firstAlpha = alphaIndices[alphaPos];
+    const lastAlpha = alphaIndices[alphaPos + len - 1];
+
+    if (firstAlpha > cursor) {
+      segments.push({
+        text: displayWord.slice(cursor, firstAlpha),
+        chunkIndex: null,
+      });
+    }
+    segments.push({
+      text: displayWord.slice(firstAlpha, lastAlpha + 1),
+      chunkIndex: chunkIdx,
+    });
+    cursor = lastAlpha + 1;
+    alphaPos += len;
+  });
+
+  if (cursor < displayWord.length) {
+    segments.push({
+      text: displayWord.slice(cursor),
+      chunkIndex: null,
+    });
+  }
+
+  return segments;
 }
 
 /**

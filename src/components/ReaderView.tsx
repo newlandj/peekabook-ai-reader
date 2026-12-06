@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { segmentWordPhonics, splitWordByPhonicsChunks } from '../services/phonicsEngine';
 import {
   doesSpokenMatchTarget,
   isSpeechRecognitionSupported,
@@ -69,10 +70,17 @@ export function ReaderView({
   // Phonics helper & full-page narration state
   const [helperWordIndex, setHelperWordIndex] = useState<number | null>(null);
   const [activeChunkIndex, setActiveChunkIndex] = useState<number | null>(null);
+  const [isSpeakingWholeWord, setIsSpeakingWholeWord] = useState(false);
   const [isReadingPageAloud, setIsReadingPageAloud] = useState(false);
 
   const currentPage = pages[pageIndex];
-  const words = currentPage?.words ?? [];
+  const words = useMemo(() => {
+    const rawWords = currentPage?.words ?? [];
+    return rawWords.map((w) => {
+      const { chunks, isSightWord } = segmentWordPhonics(w.normalized || w.text);
+      return { ...w, phonicsChunks: chunks, isSightWord };
+    });
+  }, [currentPage]);
 
   const trackerRef = useRef<VoiceFollowAlongController | null>(null);
   const wordIndexRef = useRef(wordIndex);
@@ -149,6 +157,7 @@ export function ReaderView({
     setIsReadingPageAloud(false);
     setHelperWordIndex(null);
     setActiveChunkIndex(null);
+    setIsSpeakingWholeWord(false);
     setPageComplete(false);
     setHesitationCue(false);
     setWordIndex(0);
@@ -287,13 +296,19 @@ export function ReaderView({
     setWordIndex(word.index);
     setPageComplete(false);
     setHelperWordIndex(word.index);
+    setActiveChunkIndex(null);
+    setIsSpeakingWholeWord(false);
     setHesitationCue(false);
     resetHesitationTimer(isListening);
 
     void speakPhonicsAndWord(word, {
       speed,
       onChunkActive: (chunkIdx) => setActiveChunkIndex(chunkIdx),
-      onDone: () => setActiveChunkIndex(null),
+      onWholeWordActive: (active) => setIsSpeakingWholeWord(active),
+      onDone: () => {
+        setActiveChunkIndex(null);
+        setIsSpeakingWholeWord(false);
+      },
     });
   };
 
@@ -308,6 +323,7 @@ export function ReaderView({
     if (isListening) stopListening();
     setHelperWordIndex(null);
     setActiveChunkIndex(null);
+    setIsSpeakingWholeWord(false);
     setPageComplete(false);
     setIsReadingPageAloud(true);
 
@@ -586,7 +602,27 @@ export function ReaderView({
                                   : 'text-[#18243E] hover:bg-[#F4F2EC]'
                               }`}
                             >
-                              <span>{w.text}</span>
+                              <span>
+                                {helperWordIndex === w.index && activeChunkIndex !== null
+                                  ? splitWordByPhonicsChunks(w.text, w.phonicsChunks).map((seg, sIdx) => {
+                                      const isLit = seg.chunkIndex === activeChunkIndex;
+                                      return (
+                                        <span
+                                          key={sIdx}
+                                          className={`inline-block rounded-lg transition-colors duration-150 ${
+                                            isLit
+                                              ? 'bg-[#0284C7] text-white px-1 shadow-sm'
+                                              : seg.chunkIndex !== null
+                                              ? 'text-[#52607A]'
+                                              : ''
+                                          }`}
+                                        >
+                                          {seg.text}
+                                        </span>
+                                      );
+                                    })
+                                  : w.text}
+                              </span>
                               {isCurrent && (
                                 <span
                                   aria-hidden="true"
@@ -664,108 +700,158 @@ export function ReaderView({
         )}
 
         {/* Stuck-Word Phonics Helper Panel */}
-        {helperWord && (
-          <section
-            aria-label="Phonics word helper"
-            className="max-w-2xl w-full mx-auto rounded-3xl bg-white border border-[#0284C7]/40 p-5 sm:p-6 shadow-sm space-y-4"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-xs font-semibold text-[#0284C7]">
-                  {hesitationCue
-                    ? 'Take your time — let’s sound this word out together'
-                    : helperWord.isSightWord
-                    ? 'Sight word helper'
-                    : 'Sound it out'}
-                </p>
-                <h2 className="font-story text-2xl sm:text-3xl font-bold text-[#18243E] mt-0.5">
-                  {helperWord.text.replace(/[^a-zA-Z0-9'-]/g, '') || helperWord.text}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  stopAllSpeech();
-                  setHelperWordIndex(null);
-                  setActiveChunkIndex(null);
-                }}
-                aria-label="Close phonics helper"
-                className="min-w-[44px] min-h-[44px] rounded-xl hover:bg-[#F4F2EC] flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-5 h-5 text-[#52607A]" />
-              </button>
-            </div>
+        {helperWord && (() => {
+          const cleanHelperDisplay =
+            helperWord.text.replace(/[^a-zA-Z0-9'-]/g, '') || helperWord.text;
+          const helperSegments = splitWordByPhonicsChunks(
+            cleanHelperDisplay,
+            helperWord.phonicsChunks
+          );
 
-            {/* Interactive Phonics Tiles */}
-            <div className="flex flex-wrap items-center gap-3">
-              {helperWord.phonicsChunks.map((chunk, cIdx) => {
-                const isChunkLit = activeChunkIndex === cIdx;
-                return (
-                  <button
-                    key={`${chunk.letters}-${cIdx}`}
-                    type="button"
-                    onClick={() => {
-                      setActiveChunkIndex(cIdx);
-                      void speakSinglePhonicsChunk(chunk, speed).then(() => {
-                        setActiveChunkIndex((cur) => (cur === cIdx ? null : cur));
-                      });
-                    }}
-                    className={`min-w-[60px] min-h-[64px] px-4 py-2.5 rounded-2xl border flex flex-col items-center justify-center transition-all cursor-pointer ${
-                      isChunkLit
-                        ? 'bg-sky-100 border-[#0284C7] ring-2 ring-[#0284C7] scale-[1.06]'
-                        : 'bg-[#FBFBF8] border-[#E5E2DC] hover:bg-sky-50'
+          return (
+            <section
+              aria-label="Phonics word helper"
+              className="max-w-2xl w-full mx-auto rounded-3xl bg-white border border-[#0284C7]/40 p-5 sm:p-6 shadow-sm space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold text-[#0284C7]">
+                    {hesitationCue
+                      ? 'Take your time — let’s hear the word and sound it out'
+                      : isSpeakingWholeWord
+                      ? 'Whole word'
+                      : activeChunkIndex !== null
+                      ? `Sounding out: ${helperWord.phonicsChunks[activeChunkIndex]?.label ?? ''}`
+                      : helperWord.isSightWord
+                      ? 'Sight word helper'
+                      : 'Word & phonics helper'}
+                  </p>
+                  <h2
+                    className={`font-story text-3xl sm:text-4xl font-bold mt-1 inline-flex items-baseline flex-wrap rounded-2xl transition-colors duration-150 ${
+                      isSpeakingWholeWord && activeChunkIndex === null
+                        ? 'bg-amber-100 text-[#18243E] px-2.5 py-0.5 ring-2 ring-amber-400'
+                        : 'text-[#18243E]'
                     }`}
                   >
-                    <span className="font-story text-2xl font-bold text-[#18243E]">
-                      {chunk.letters}
-                    </span>
-                    <span className="text-[11px] font-medium text-[#52607A] mt-0.5">
-                      {chunk.label}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+                    {helperSegments.map((seg, sIdx) => {
+                      const isLit = activeChunkIndex !== null && seg.chunkIndex === activeChunkIndex;
+                      return (
+                        <span
+                          key={sIdx}
+                          className={`inline-block rounded-xl transition-all duration-150 ${
+                            isLit
+                              ? 'bg-[#0284C7] text-white px-1.5 py-0.5 mx-0.5 shadow-sm scale-[1.06]'
+                              : activeChunkIndex !== null
+                              ? 'text-[#52607A]/70'
+                              : 'text-[#18243E]'
+                          }`}
+                        >
+                          {seg.text}
+                        </span>
+                      );
+                    })}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopAllSpeech();
+                    setHelperWordIndex(null);
+                    setActiveChunkIndex(null);
+                    setIsSpeakingWholeWord(false);
+                  }}
+                  aria-label="Close phonics helper"
+                  className="min-w-[44px] min-h-[44px] rounded-xl hover:bg-[#F4F2EC] flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-5 h-5 text-[#52607A]" />
+                </button>
+              </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() =>
-                  void speakPhonicsAndWord(helperWord, {
-                    speed,
-                    onChunkActive: (cIdx) => setActiveChunkIndex(cIdx),
-                    onDone: () => setActiveChunkIndex(null),
-                  })
-                }
-                className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0284C7] text-white text-sm font-semibold hover:bg-[#0369A1] cursor-pointer whitespace-nowrap"
-              >
-                <Volume2 className="w-4 h-4" />
-                <span>Sound It Out</span>
-              </button>
+              {/* Interactive Phonics Tiles */}
+              <div className="flex flex-wrap items-center gap-3">
+                {helperWord.phonicsChunks.map((chunk, cIdx) => {
+                  const isChunkLit = activeChunkIndex === cIdx;
+                  return (
+                    <button
+                      key={`${chunk.letters}-${cIdx}`}
+                      type="button"
+                      onClick={() => {
+                        setIsSpeakingWholeWord(false);
+                        setActiveChunkIndex(cIdx);
+                        void speakSinglePhonicsChunk(chunk, speed).then(() => {
+                          setActiveChunkIndex((cur) => (cur === cIdx ? null : cur));
+                        });
+                      }}
+                      className={`min-w-[60px] min-h-[64px] px-4 py-2.5 rounded-2xl border flex flex-col items-center justify-center transition-all cursor-pointer ${
+                        isChunkLit
+                          ? 'bg-sky-100 border-[#0284C7] ring-2 ring-[#0284C7] scale-[1.06]'
+                          : 'bg-[#FBFBF8] border-[#E5E2DC] hover:bg-sky-50'
+                      }`}
+                    >
+                      <span className="font-story text-2xl font-bold text-[#18243E]">
+                        {chunk.letters}
+                      </span>
+                      <span className="text-[11px] font-medium text-[#52607A] mt-0.5">
+                        {chunk.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
 
-              <button
-                type="button"
-                onClick={() => void speakSingleWordOnly(helperWord, speed)}
-                className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl border border-[#E5E2DC] bg-white text-sm font-semibold text-[#18243E] hover:bg-[#F4F2EC] cursor-pointer whitespace-nowrap"
-              >
-                <span>Say Whole Word</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveChunkIndex(null);
+                    setIsSpeakingWholeWord(false);
+                    void speakPhonicsAndWord(helperWord, {
+                      speed,
+                      onChunkActive: (cIdx) => setActiveChunkIndex(cIdx),
+                      onWholeWordActive: (active) => setIsSpeakingWholeWord(active),
+                      onDone: () => {
+                        setActiveChunkIndex(null);
+                        setIsSpeakingWholeWord(false);
+                      },
+                    });
+                  }}
+                  className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0284C7] text-white text-sm font-semibold hover:bg-[#0369A1] cursor-pointer whitespace-nowrap"
+                >
+                  <Volume2 className="w-4 h-4" />
+                  <span>Hear &amp; Sound Out</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setHelperWordIndex(null);
-                  setActiveChunkIndex(null);
-                  advanceToWord(helperWord.index + 1);
-                }}
-                className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-500 text-[#18243E] text-sm font-semibold hover:bg-amber-400 cursor-pointer ml-auto whitespace-nowrap"
-              >
-                <span>I Got It!</span>
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-          </section>
-        )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveChunkIndex(null);
+                    setIsSpeakingWholeWord(true);
+                    void speakSingleWordOnly(helperWord, speed).then(() => {
+                      setIsSpeakingWholeWord(false);
+                    });
+                  }}
+                  className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl border border-[#E5E2DC] bg-white text-sm font-semibold text-[#18243E] hover:bg-[#F4F2EC] cursor-pointer whitespace-nowrap"
+                >
+                  <span>Say Whole Word</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHelperWordIndex(null);
+                    setActiveChunkIndex(null);
+                    setIsSpeakingWholeWord(false);
+                    advanceToWord(helperWord.index + 1);
+                  }}
+                  className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-500 text-[#18243E] text-sm font-semibold hover:bg-amber-400 cursor-pointer ml-auto whitespace-nowrap"
+                >
+                  <span>I Got It!</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </section>
+          );
+        })()}
 
         {/* Page Complete Celebration Banner */}
         {pageComplete && (

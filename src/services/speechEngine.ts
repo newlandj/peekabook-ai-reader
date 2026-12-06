@@ -145,6 +145,7 @@ export async function speakPhonicsAndWord(
   options: {
     speed: SpeechSpeed;
     onChunkActive: (chunkIndex: number | null) => void;
+    onWholeWordActive?: (active: boolean) => void;
     onDone: () => void;
   }
 ): Promise<void> {
@@ -152,10 +153,17 @@ export async function speakPhonicsAndWord(
   const sessionId = activePlaybackId;
   const chunkRate = options.speed === 'slow' ? 0.72 : 0.85;
   const wordRate = options.speed === 'slow' ? 0.78 : 0.92;
+  const cleanSpeak = word.text.replace(/[^a-zA-Z0-9'-]/g, '') || word.text;
 
-  if (word.isSightWord && word.phonicsChunks.length <= 2) {
-    options.onChunkActive(0);
-    await speakUtterance(word.normalized || word.text, wordRate, sessionId, 1.06);
+  // 1. Always say the whole word first
+  options.onChunkActive(null);
+  options.onWholeWordActive?.(true);
+  await speakUtterance(cleanSpeak, wordRate, sessionId, 1.04);
+  if (sessionId !== activePlaybackId) return;
+  options.onWholeWordActive?.(false);
+
+  // Single-chunk words ("a", "I") don't need a second pass
+  if (word.phonicsChunks.length <= 1) {
     if (sessionId === activePlaybackId) {
       options.onChunkActive(null);
       options.onDone();
@@ -163,21 +171,20 @@ export async function speakPhonicsAndWord(
     return;
   }
 
+  await sleep(240);
+
+  // 2. Then sound out each phonics chunk sequentially
   for (let i = 0; i < word.phonicsChunks.length; i++) {
     if (sessionId !== activePlaybackId) return;
     options.onChunkActive(i);
-    await speakUtterance(word.phonicsChunks[i].soundSpeak, chunkRate, sessionId, 1.08);
+    await speakUtterance(word.phonicsChunks[i].soundSpeak, chunkRate, sessionId, 1.06);
     if (sessionId !== activePlaybackId) return;
-    await sleep(160);
+    await sleep(170);
   }
 
-  if (sessionId !== activePlaybackId) return;
-  options.onChunkActive(null);
-  await sleep(140);
-  if (sessionId !== activePlaybackId) return;
-  await speakUtterance(word.text.replace(/[^a-zA-Z0-9'-]/g, '') || word.text, wordRate, sessionId, 1.04);
-
   if (sessionId === activePlaybackId) {
+    options.onChunkActive(null);
+    options.onWholeWordActive?.(false);
     options.onDone();
   }
 }
@@ -188,7 +195,7 @@ export async function speakSinglePhonicsChunk(
 ): Promise<void> {
   stopAllSpeech();
   const sessionId = activePlaybackId;
-  await speakUtterance(chunk.soundSpeak, speed === 'slow' ? 0.7 : 0.82, sessionId, 1.08);
+  await speakUtterance(chunk.soundSpeak, speed === 'slow' ? 0.7 : 0.82, sessionId, 1.06);
 }
 
 export async function speakSingleWordOnly(
