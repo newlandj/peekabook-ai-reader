@@ -1,0 +1,6 @@
+{
+  "name": "Peekabook",
+  "description": "An on-device camera-powered reading companion for 4 to 5 year olds with preserved book illustrations, voice follow-along tracking, and sound-it-out phonics help.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": []
+}
