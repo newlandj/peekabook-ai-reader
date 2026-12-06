@@ -216,6 +216,8 @@ function synthesizeWithSupertonic(
   const cacheKey = `${voiceId}|${speedNum.toFixed(2)}|${steps}|${text}`;
   const cached = ttsAudioCache.get(cacheKey);
   if (cached) {
+    ttsAudioCache.delete(cacheKey);
+    ttsAudioCache.set(cacheKey, cached);
     return Promise.resolve(cached);
   }
 
@@ -1037,6 +1039,10 @@ export class VoiceFollowAlongController {
             if (callbacks.tryMatchToken(tokens[tIdx])) {
               consumedByUtterance.set(msg.utteranceId, tIdx + 1);
             }
+          }
+          if (consumedByUtterance.size > 12) {
+            const oldestKey = consumedByUtterance.keys().next().value;
+            if (typeof oldestKey === 'number') consumedByUtterance.delete(oldestKey);
           }
         }
         return;

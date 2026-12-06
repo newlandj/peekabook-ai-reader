@@ -5,24 +5,42 @@ const DB_VERSION = 1;
 const BOOKS_STORE = 'books';
 const PAGES_STORE = 'pages';
 
+let dbPromise: Promise<IDBDatabase> | null = null;
+
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+  if (!dbPromise) {
+    dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
 
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(BOOKS_STORE)) {
-        db.createObjectStore(BOOKS_STORE, { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains(PAGES_STORE)) {
-        const pageStore = db.createObjectStore(PAGES_STORE, { keyPath: 'id' });
-        pageStore.createIndex('bookId', 'bookId', { unique: false });
-      }
-    };
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(BOOKS_STORE)) {
+          db.createObjectStore(BOOKS_STORE, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(PAGES_STORE)) {
+          const pageStore = db.createObjectStore(PAGES_STORE, { keyPath: 'id' });
+          pageStore.createIndex('bookId', 'bookId', { unique: false });
+        }
+      };
 
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('Could not open local library database.'));
-  });
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          dbPromise = null;
+        };
+        db.onversionchange = () => {
+          db.close();
+          dbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        dbPromise = null;
+        reject(req.error ?? new Error('Could not open local library database.'));
+      };
+    });
+  }
+  return dbPromise;
 }
 
 export async function listBooks(): Promise<Book[]> {

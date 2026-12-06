@@ -16,6 +16,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import {
   cropRegionFromDataUrl,
+  disposeOcrWorker,
   reprocessPageVisualsOnly,
   scanPageImage,
   warmUpOcrWorker,
@@ -60,6 +61,7 @@ export function ScannerView({ onBack, onBookSaved, saveBook }: ScannerViewProps)
   const [isSaving, setIsSaving] = useState(false);
   const boundsCanvasRef = useRef<HTMLDivElement | null>(null);
   const draggingCornerRef = useRef<number | null>(null);
+  const cropSeqRef = useRef(0);
 
   const selectedPage = draftPages[selectedIndex] ?? null;
 
@@ -111,6 +113,7 @@ export function ScannerView({ onBack, onBookSaved, saveBook }: ScannerViewProps)
 
     return () => {
       cancelled = true;
+      disposeOcrWorker();
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
@@ -214,16 +217,19 @@ export function ScannerView({ onBack, onBookSaved, saveBook }: ScannerViewProps)
 
   const handleUpdateCrop = async (nextBbox: BboxNorm) => {
     if (!selectedPage) return;
+    const reqId = ++cropSeqRef.current;
     const clamped: BboxNorm = {
       x0: Math.max(0, Math.min(nextBbox.x0, nextBbox.x1 - 80)),
       y0: Math.max(0, Math.min(nextBbox.y0, nextBbox.y1 - 80)),
       x1: Math.min(1000, Math.max(nextBbox.x1, nextBbox.x0 + 80)),
       y1: Math.min(1000, Math.max(nextBbox.y1, nextBbox.y0 + 80)),
     };
+    const targetTempId = selectedPage.tempId;
     const newUrl = await cropRegionFromDataUrl(selectedPage.photoDataUrl, clamped);
+    if (reqId !== cropSeqRef.current) return;
     setDraftPages((prev) =>
-      prev.map((p, idx) =>
-        idx === selectedIndex
+      prev.map((p) =>
+        p.tempId === targetTempId
           ? { ...p, illustrationBbox: clamped, illustrationDataUrl: newUrl }
           : p
       )

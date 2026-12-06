@@ -9,7 +9,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { segmentWordPhonics, splitWordByPhonicsChunks } from '../services/phonicsEngine';
 import {
   doesSpokenMatchTarget,
@@ -40,6 +40,72 @@ interface ReaderViewProps {
   onBack: () => void;
   onPageProgressChange: (bookId: string, pageIndex: number) => void;
 }
+
+interface StoryWordButtonProps {
+  word: WordToken;
+  isCurrent: boolean;
+  isNext: boolean;
+  isPast: boolean;
+  isHelped: boolean;
+  activeChunkIndex: number | null;
+  onWordTap: (word: WordToken) => void;
+}
+
+const StoryWordButton = memo(function StoryWordButton({
+  word,
+  isCurrent,
+  isNext,
+  isPast,
+  isHelped,
+  activeChunkIndex,
+  onWordTap,
+}: StoryWordButtonProps) {
+  return (
+    <button
+      type="button"
+      onClick={() => onWordTap(word)}
+      className={`relative font-story text-2xl sm:text-3xl lg:text-4xl font-semibold px-2.5 py-1.5 min-h-[48px] rounded-2xl transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#0284C7] ${
+        isCurrent
+          ? 'bg-amber-100 text-[#18243E] ring-2 ring-amber-600 scale-[1.04] shadow-sm'
+          : isHelped
+          ? 'bg-sky-100 text-[#18243E] ring-2 ring-[#0284C7]'
+          : isNext
+          ? 'text-[#18243E] border-b-2 border-dotted border-sky-500 hover:bg-[#F4F2EC]'
+          : isPast
+          ? 'text-[#3F4D68] hover:bg-[#F4F2EC]'
+          : 'text-[#18243E] hover:bg-[#F4F2EC]'
+      }`}
+    >
+      <span>
+        {isHelped && activeChunkIndex !== null
+          ? splitWordByPhonicsChunks(word.text, word.phonicsChunks).map((seg, sIdx) => {
+              const isLit = seg.chunkIndex === activeChunkIndex;
+              return (
+                <span
+                  key={sIdx}
+                  className={`inline-block rounded-lg transition-colors duration-150 ${
+                    isLit
+                      ? 'bg-[#0284C7] text-white px-1 shadow-sm'
+                      : seg.chunkIndex !== null
+                      ? 'text-[#52607A]'
+                      : ''
+                  }`}
+                >
+                  {seg.text}
+                </span>
+              );
+            })
+          : word.text}
+      </span>
+      {isCurrent && (
+        <span
+          aria-hidden="true"
+          className="block h-1 w-4/5 mx-auto mt-0.5 rounded-full bg-amber-600"
+        />
+      )}
+    </button>
+  );
+});
 
 export function ReaderView({
   book,
@@ -109,6 +175,9 @@ export function ReaderView({
   const pageCompleteRef = useRef(pageComplete);
   const hesitationTimerRef = useRef<number | null>(null);
   const hearingHoldTimerRef = useRef<number | null>(null);
+  const lastSavedPageRef = useRef(
+    Math.max(0, Math.min(book.lastReadPageIndex, Math.max(0, pages.length - 1)))
+  );
 
   wordIndexRef.current = wordIndex;
   wordsRef.current = words;
@@ -131,6 +200,8 @@ export function ReaderView({
   }, []);
 
   useEffect(() => {
+    if (lastSavedPageRef.current === pageIndex) return;
+    lastSavedPageRef.current = pageIndex;
     onPageProgressChange(book.id, pageIndex);
   }, [book.id, pageIndex, onPageProgressChange]);
 
@@ -341,28 +412,31 @@ export function ReaderView({
     }
   };
 
-  const handleWordTap = (word: WordToken) => {
-    playSoftTapTone();
-    setIsReadingPageAloud(false);
-    setWordIndex(word.index);
-    setPageComplete(false);
-    setHelperWordIndex(word.index);
-    setActiveChunkIndex(null);
-    setIsSpeakingWholeWord(false);
-    setHesitationCue(false);
-    resetHesitationTimer(isListening);
+  const handleWordTap = useCallback(
+    (word: WordToken) => {
+      playSoftTapTone();
+      setIsReadingPageAloud(false);
+      setWordIndex(word.index);
+      setPageComplete(false);
+      setHelperWordIndex(word.index);
+      setActiveChunkIndex(null);
+      setIsSpeakingWholeWord(false);
+      setHesitationCue(false);
+      resetHesitationTimer(isListening);
 
-    void speakPhonicsAndWord(word, {
-      speed,
-      voiceOption,
-      onChunkActive: (chunkIdx) => setActiveChunkIndex(chunkIdx),
-      onWholeWordActive: (active) => setIsSpeakingWholeWord(active),
-      onDone: () => {
-        setActiveChunkIndex(null);
-        setIsSpeakingWholeWord(false);
-      },
-    });
-  };
+      void speakPhonicsAndWord(word, {
+        speed,
+        voiceOption,
+        onChunkActive: (chunkIdx) => setActiveChunkIndex(chunkIdx),
+        onWholeWordActive: (active) => setIsSpeakingWholeWord(active),
+        onDone: () => {
+          setActiveChunkIndex(null);
+          setIsSpeakingWholeWord(false);
+        },
+      });
+    },
+    [isListening, resetHesitationTimer, speed, voiceOption]
+  );
 
   const handleToggleReadAloud = () => {
     if (isReadingPageAloud) {
@@ -682,56 +756,21 @@ export function ReaderView({
                       >
                         {line.map((w) => {
                           const isCurrent = !pageComplete && w.index === wordIndex;
-                          const isNext =
-                            !pageComplete && w.index === wordIndex + 1;
+                          const isNext = !pageComplete && w.index === wordIndex + 1;
                           const isPast = pageComplete || w.index < wordIndex;
                           const isHelped = helperWordIndex === w.index;
 
                           return (
-                            <button
+                            <StoryWordButton
                               key={w.index}
-                              type="button"
-                              onClick={() => handleWordTap(w)}
-                              className={`relative font-story text-2xl sm:text-3xl lg:text-4xl font-semibold px-2.5 py-1.5 min-h-[48px] rounded-2xl transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#0284C7] ${
-                                isCurrent
-                                  ? 'bg-amber-100 text-[#18243E] ring-2 ring-amber-600 scale-[1.04] shadow-sm'
-                                  : isHelped
-                                  ? 'bg-sky-100 text-[#18243E] ring-2 ring-[#0284C7]'
-                                  : isNext
-                                  ? 'text-[#18243E] border-b-2 border-dotted border-sky-500 hover:bg-[#F4F2EC]'
-                                  : isPast
-                                  ? 'text-[#3F4D68] hover:bg-[#F4F2EC]'
-                                  : 'text-[#18243E] hover:bg-[#F4F2EC]'
-                              }`}
-                            >
-                              <span>
-                                {helperWordIndex === w.index && activeChunkIndex !== null
-                                  ? splitWordByPhonicsChunks(w.text, w.phonicsChunks).map((seg, sIdx) => {
-                                      const isLit = seg.chunkIndex === activeChunkIndex;
-                                      return (
-                                        <span
-                                          key={sIdx}
-                                          className={`inline-block rounded-lg transition-colors duration-150 ${
-                                            isLit
-                                              ? 'bg-[#0284C7] text-white px-1 shadow-sm'
-                                              : seg.chunkIndex !== null
-                                              ? 'text-[#52607A]'
-                                              : ''
-                                          }`}
-                                        >
-                                          {seg.text}
-                                        </span>
-                                      );
-                                    })
-                                  : w.text}
-                              </span>
-                              {isCurrent && (
-                                <span
-                                  aria-hidden="true"
-                                  className="block h-1 w-4/5 mx-auto mt-0.5 rounded-full bg-amber-600"
-                                />
-                              )}
-                            </button>
+                              word={w}
+                              isCurrent={isCurrent}
+                              isNext={isNext}
+                              isPast={isPast}
+                              isHelped={isHelped}
+                              activeChunkIndex={isHelped ? activeChunkIndex : null}
+                              onWordTap={handleWordTap}
+                            />
                           );
                         })}
                       </div>

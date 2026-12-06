@@ -88,6 +88,18 @@ export async function warmUpOcrWorker(): Promise<void> {
   }
 }
 
+export function disposeOcrWorker(): void {
+  cachedCropSource = null;
+  if (ocrWorker) {
+    for (const [id, job] of pendingJobs.entries()) {
+      pendingJobs.delete(id);
+      job.reject(new Error('Cancelled'));
+    }
+    ocrWorker.terminate();
+    ocrWorker = null;
+  }
+}
+
 function runPaddleOcrOnCanvas(
   canvas: HTMLCanvasElement,
   onProgress?: (pct: number, status: string) => void
@@ -98,7 +110,7 @@ function runPaddleOcrOnCanvas(
   }
 
   const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const rgbaCopy = new Uint8ClampedArray(imgData.data);
+  const buffer = imgData.data.buffer;
   const worker = getOcrWorker();
   const jobId = nextOcrJobId++;
 
@@ -110,9 +122,9 @@ function runPaddleOcrOnCanvas(
         jobId,
         width: canvas.width,
         height: canvas.height,
-        rgba: rgbaCopy.buffer,
+        rgba: buffer,
       },
-      [rgbaCopy.buffer]
+      [buffer]
     );
   });
 }
@@ -343,13 +355,20 @@ export function cropRegionFromCanvas(
   return cropCanvas.toDataURL('image/jpeg', 0.86);
 }
 
+let cachedCropSource: { url: string; canvas: HTMLCanvasElement } | null = null;
+
 export async function cropRegionFromDataUrl(
   photoDataUrl: string,
   bbox: BboxNorm
 ): Promise<string> {
-  const img = await loadImageFromSource(photoDataUrl);
-  const canvas = drawResizedToCanvas(img, 1400);
-  return cropRegionFromCanvas(canvas, bbox);
+  if (!cachedCropSource || cachedCropSource.url !== photoDataUrl) {
+    const img = await loadImageFromSource(photoDataUrl);
+    cachedCropSource = {
+      url: photoDataUrl,
+      canvas: drawResizedToCanvas(img, 1400),
+    };
+  }
+  return cropRegionFromCanvas(cachedCropSource.canvas, bbox);
 }
 
 export interface ScanPageOptions {

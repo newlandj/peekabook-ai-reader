@@ -177,34 +177,62 @@ async function ensureModels(jobId?: number): Promise<LoadedModels> {
   return modelsPromise;
 }
 
-function resizeRgbaBilinear(
+function buildDetInputBgr(
   src: Uint8ClampedArray,
   srcW: number,
   srcH: number,
-  dstW: number,
-  dstH: number
-): Uint8Array {
-  const out = new Uint8Array(dstW * dstH * 4);
-  if (srcW === dstW && srcH === dstH) {
-    out.set(src);
+  detW: number,
+  detH: number,
+  padW: number,
+  padH: number
+): Float32Array {
+  const out = new Float32Array(1 * 3 * padH * padW);
+  out.fill(1);
+  const planeSize = padH * padW;
+  const inv255 = 1 / 255;
+
+  if (srcW === detW && srcH === detH) {
+    for (let y = 0; y < detH; y++) {
+      const srcRow = y * srcW;
+      const dstRow = y * padW;
+      for (let x = 0; x < detW; x++) {
+        const p = (srcRow + x) * 4;
+        const dst = dstRow + x;
+        out[dst] = src[p + 2] * inv255;
+        out[planeSize + dst] = src[p + 1] * inv255;
+        out[2 * planeSize + dst] = src[p] * inv255;
+      }
+    }
     return out;
   }
 
-  const scaleX = srcW / dstW;
-  const scaleY = srcH / dstH;
+  const scaleX = srcW / detW;
+  const scaleY = srcH / detH;
+  const x0Lut = new Uint16Array(detW);
+  const x1Lut = new Uint16Array(detW);
+  const fxLut = new Float32Array(detW);
+  for (let x = 0; x < detW; x++) {
+    const sx = Math.max(0, Math.min(srcW - 1, (x + 0.5) * scaleX - 0.5));
+    const x0 = Math.floor(sx);
+    x0Lut[x] = x0;
+    x1Lut[x] = x0 + 1 < srcW ? x0 + 1 : srcW - 1;
+    fxLut[x] = sx - x0;
+  }
 
-  for (let y = 0; y < dstH; y++) {
+  for (let y = 0; y < detH; y++) {
     const sy = Math.max(0, Math.min(srcH - 1, (y + 0.5) * scaleY - 0.5));
     const y0 = Math.floor(sy);
-    const y1 = Math.min(srcH - 1, y0 + 1);
+    const y1 = y0 + 1 < srcH ? y0 + 1 : srcH - 1;
     const fy = sy - y0;
     const invFy = 1 - fy;
+    const row0 = y0 * srcW;
+    const row1 = y1 * srcW;
+    const dstRow = y * padW;
 
-    for (let x = 0; x < dstW; x++) {
-      const sx = Math.max(0, Math.min(srcW - 1, (x + 0.5) * scaleX - 0.5));
-      const x0 = Math.floor(sx);
-      const x1 = Math.min(srcW - 1, x0 + 1);
-      const fx = sx - x0;
+    for (let x = 0; x < detW; x++) {
+      const x0 = x0Lut[x];
+      const x1 = x1Lut[x];
+      const fx = fxLut[x];
       const invFx = 1 - fx;
 
       const w00 = invFx * invFy;
@@ -212,37 +240,36 @@ function resizeRgbaBilinear(
       const w01 = invFx * fy;
       const w11 = fx * fy;
 
-      const p00 = (y0 * srcW + x0) * 4;
-      const p10 = (y0 * srcW + x1) * 4;
-      const p01 = (y1 * srcW + x0) * 4;
-      const p11 = (y1 * srcW + x1) * 4;
-      const dstIdx = (y * dstW + x) * 4;
+      const p00 = (row0 + x0) * 4;
+      const p10 = (row0 + x1) * 4;
+      const p01 = (row1 + x0) * 4;
+      const p11 = (row1 + x1) * 4;
+      const dst = dstRow + x;
 
-      out[dstIdx] = Math.round(src[p00] * w00 + src[p10] * w10 + src[p01] * w01 + src[p11] * w11);
-      out[dstIdx + 1] = Math.round(
-        src[p00 + 1] * w00 + src[p10 + 1] * w10 + src[p01 + 1] * w01 + src[p11 + 1] * w11
-      );
-      out[dstIdx + 2] = Math.round(
-        src[p00 + 2] * w00 + src[p10 + 2] * w10 + src[p01 + 2] * w01 + src[p11 + 2] * w11
-      );
-      out[dstIdx + 3] = 255;
+      out[dst] = (src[p00 + 2] * w00 + src[p10 + 2] * w10 + src[p01 + 2] * w01 + src[p11 + 2] * w11) * inv255;
+      out[planeSize + dst] =
+        (src[p00 + 1] * w00 + src[p10 + 1] * w10 + src[p01 + 1] * w01 + src[p11 + 1] * w11) * inv255;
+      out[2 * planeSize + dst] =
+        (src[p00] * w00 + src[p10] * w10 + src[p01] * w01 + src[p11] * w11) * inv255;
     }
   }
 
   return out;
 }
 
-function sampleBoxBilinearRgba(
+function buildRecInputBgr(
   src: Uint8ClampedArray,
   srcW: number,
   srcH: number,
   box: DetectedLineBox,
   innerW: number,
   recH: number,
-  padPx: number
-): Uint8Array {
-  const recW = innerW + padPx * 2;
-  const out = new Uint8Array(recW * recH * 4);
+  padPx: number,
+  recW: number
+): Float32Array {
+  const plane = recH * recW;
+  const out = new Float32Array(1 * 3 * plane);
+  const inv255 = 1 / 255;
 
   // Estimate border background color from the 4 box corners so padding blends into paper OR dark art
   const cornerPts = [
@@ -262,65 +289,63 @@ function sampleBoxBilinearRgba(
     bgG += src[idx + 1];
     bgB += src[idx + 2];
   }
-  bgR = Math.round(bgR / 4);
-  bgG = Math.round(bgG / 4);
-  bgB = Math.round(bgB / 4);
+  const fBgB = (bgB / 4) * inv255;
+  const fBgG = (bgG / 4) * inv255;
+  const fBgR = (bgR / 4) * inv255;
 
-  for (let i = 0; i < recW * recH; i++) {
-    const p = i * 4;
-    out[p] = bgR;
-    out[p + 1] = bgG;
-    out[p + 2] = bgB;
-    out[p + 3] = 255;
-  }
+  out.fill(fBgB, 0, plane);
+  out.fill(fBgG, plane, 2 * plane);
+  out.fill(fBgR, 2 * plane, 3 * plane);
 
-  const useOriented = Math.abs(box.angle) >= 0.045 && Math.abs(box.angle) <= 0.65 && box.w > box.h * 1.8;
+  const useOriented =
+    Math.abs(box.angle) >= 0.045 && Math.abs(box.angle) <= 0.65 && box.w > box.h * 1.8;
   const cosA = useOriented ? Math.cos(box.angle) : 1;
   const sinA = useOriented ? Math.sin(box.angle) : 0;
 
   const spanU = box.w;
   const spanV = box.h;
+  const maxX = srcW - 1;
+  const maxY = srcH - 1;
 
   for (let y = 0; y < recH; y++) {
-    const vNorm = (y + 0.5) / recH - 0.5;
-    const vLocal = vNorm * spanV;
+    const vLocal = ((y + 0.5) / recH - 0.5) * spanV;
+    const baseCx = box.cx - vLocal * sinA;
+    const baseCy = box.cy + vLocal * cosA;
+    const dstRow = y * recW + padPx;
 
     for (let x = 0; x < innerW; x++) {
-      const uNorm = (x + 0.5) / innerW - 0.5;
-      const uLocal = uNorm * spanU;
+      const uLocal = ((x + 0.5) / innerW - 0.5) * spanU;
+      const sx = baseCx + uLocal * cosA;
+      const sy = baseCy + uLocal * sinA;
 
-      const sx = box.cx + uLocal * cosA - vLocal * sinA;
-      const sy = box.cy + uLocal * sinA + vLocal * cosA;
-
-      const xClamped = Math.max(0, Math.min(srcW - 1, sx));
-      const yClamped = Math.max(0, Math.min(srcH - 1, sy));
+      const xClamped = sx < 0 ? 0 : sx > maxX ? maxX : sx;
+      const yClamped = sy < 0 ? 0 : sy > maxY ? maxY : sy;
 
       const x0 = Math.floor(xClamped);
       const y0 = Math.floor(yClamped);
-      const x1 = Math.min(srcW - 1, x0 + 1);
-      const y1 = Math.min(srcH - 1, y0 + 1);
+      const x1 = x0 < maxX ? x0 + 1 : maxX;
+      const y1 = y0 < maxY ? y0 + 1 : maxY;
       const fx = xClamped - x0;
       const fy = yClamped - y0;
+      const invFx = 1 - fx;
+      const invFy = 1 - fy;
 
-      const w00 = (1 - fx) * (1 - fy);
-      const w10 = fx * (1 - fy);
-      const w01 = (1 - fx) * fy;
+      const w00 = invFx * invFy;
+      const w10 = fx * invFy;
+      const w01 = invFx * fy;
       const w11 = fx * fy;
 
       const p00 = (y0 * srcW + x0) * 4;
       const p10 = (y0 * srcW + x1) * 4;
       const p01 = (y1 * srcW + x0) * 4;
       const p11 = (y1 * srcW + x1) * 4;
+      const dst = dstRow + x;
 
-      const dstIdx = (y * recW + (x + padPx)) * 4;
-      out[dstIdx] = Math.round(src[p00] * w00 + src[p10] * w10 + src[p01] * w01 + src[p11] * w11);
-      out[dstIdx + 1] = Math.round(
-        src[p00 + 1] * w00 + src[p10 + 1] * w10 + src[p01 + 1] * w01 + src[p11 + 1] * w11
-      );
-      out[dstIdx + 2] = Math.round(
-        src[p00 + 2] * w00 + src[p10 + 2] * w10 + src[p01 + 2] * w01 + src[p11 + 2] * w11
-      );
-      out[dstIdx + 3] = 255;
+      out[dst] = (src[p00 + 2] * w00 + src[p10 + 2] * w10 + src[p01 + 2] * w01 + src[p11 + 2] * w11) * inv255;
+      out[plane + dst] =
+        (src[p00 + 1] * w00 + src[p10 + 1] * w10 + src[p01 + 1] * w01 + src[p11 + 1] * w11) * inv255;
+      out[2 * plane + dst] =
+        (src[p00] * w00 + src[p10] * w10 + src[p01] * w01 + src[p11] * w11) * inv255;
     }
   }
 
@@ -402,6 +427,9 @@ function splitStackedComponentIfNeeded(
   return [{ minX, maxX, minY, maxY, angle: 0, score }];
 }
 
+let scratchVisited = new Uint8Array(0);
+let scratchStack = new Int32Array(0);
+
 function extractTextBoxesFromProbMap(
   prob: Float32Array,
   detW: number,
@@ -412,8 +440,15 @@ function extractTextBoxesFromProbMap(
 ): DetectedLineBox[] {
   const THRESH = 0.3;
   const BOX_SCORE_THRESH = 0.48;
-  const visited = new Uint8Array(detW * detH);
-  const stack = new Int32Array(detW * detH);
+  const totalPixels = detW * detH;
+  if (scratchVisited.length < totalPixels) {
+    scratchVisited = new Uint8Array(totalPixels);
+    scratchStack = new Int32Array(totalPixels);
+  } else {
+    scratchVisited.fill(0, 0, totalPixels);
+  }
+  const visited = scratchVisited;
+  const stack = scratchStack;
   const rawBoxes: DetectedLineBox[] = [];
 
   const scaleX = origW / detW;
@@ -724,28 +759,14 @@ async function runPaddleOcr(
 
   emitProgress(jobId, 80, 'Finding text lines on page...');
 
-  // Step 1: Resize page to <= 960px and pad right/bottom to multiple of 32 for DBNet
+  // Step 1: Build BGR [0, 1] detector tensor directly from source RGBA (<= 960px, padded to multiple of 32)
   const detScale = Math.min(1, 960 / Math.max(width, height));
   const detW = Math.max(32, Math.round(width * detScale));
   const detH = Math.max(32, Math.round(height * detScale));
   const padW = Math.ceil(detW / 32) * 32;
   const padH = Math.ceil(detH / 32) * 32;
 
-  const detRgba = resizeRgbaBilinear(srcRgba, width, height, detW, detH);
-  const detInput = new Float32Array(1 * 3 * padH * padW).fill(1);
-  const planeSize = padH * padW;
-
-  for (let y = 0; y < detH; y++) {
-    for (let x = 0; x < detW; x++) {
-      const p = (y * detW + x) * 4;
-      const dst = y * padW + x;
-      // PaddlePaddle ONNX expects BGR channels in [0, 1]
-      detInput[dst] = detRgba[p + 2] / 255;
-      detInput[planeSize + dst] = detRgba[p + 1] / 255;
-      detInput[2 * planeSize + dst] = detRgba[p] / 255;
-    }
-  }
-
+  const detInput = buildDetInputBgr(srcRgba, width, height, detW, detH, padW, padH);
   const detTensor = new ort.Tensor('float32', detInput, [1, 3, padH, padW]);
   const detOut = await models.det.run({ [models.det.inputNames[0]]: detTensor });
   const probMap = detOut[models.det.outputNames[0]].data as Float32Array;
@@ -776,20 +797,7 @@ async function runPaddleOcr(
       const innerW = Math.max(24, Math.min(1240, Math.round((box.w / Math.max(1, box.h)) * REC_H)));
       const recW = Math.max(48, innerW + PAD_PX * 2);
 
-      const cropRgba = sampleBoxBilinearRgba(srcRgba, width, height, box, innerW, REC_H, PAD_PX);
-      const recInput = new Float32Array(1 * 3 * REC_H * recW);
-      const recPlane = REC_H * recW;
-
-      for (let y = 0; y < REC_H; y++) {
-        for (let x = 0; x < recW; x++) {
-          const p = (y * recW + x) * 4;
-          const dst = y * recW + x;
-          recInput[dst] = cropRgba[p + 2] / 255;
-          recInput[recPlane + dst] = cropRgba[p + 1] / 255;
-          recInput[2 * recPlane + dst] = cropRgba[p] / 255;
-        }
-      }
-
+      const recInput = buildRecInputBgr(srcRgba, width, height, box, innerW, REC_H, PAD_PX, recW);
       const recTensor = new ort.Tensor('float32', recInput, [1, 3, REC_H, recW]);
       const recOut = await models.rec.run({ [models.rec.inputNames[0]]: recTensor });
       const recTensorOut = recOut[models.rec.outputNames[0]];

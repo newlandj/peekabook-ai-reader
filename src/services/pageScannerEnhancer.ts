@@ -768,24 +768,39 @@ export function enhanceDigitalPage(flatCanvas: HTMLCanvasElement): HTMLCanvasEle
   const targetPaperG = 251;
   const targetPaperB = 247;
 
+  // Precompute grid-to-page bilinear indices & weights once per axis instead of 1.5M inner-loop divides
+  const gx0Lut = new Uint16Array(w);
+  const gx1Lut = new Uint16Array(w);
+  const fxLut = new Float32Array(w);
+  const xStep = w > 1 ? (gw - 1) / (w - 1) : 0;
+  for (let x = 0; x < w; x++) {
+    const gx = x * xStep;
+    const g0 = Math.floor(gx);
+    gx0Lut[x] = g0;
+    gx1Lut[x] = g0 + 1 < gw ? g0 + 1 : g0;
+    fxLut[x] = gx - g0;
+  }
+
+  const yStep = h > 1 ? (gh - 1) / (h - 1) : 0;
   for (let y = 0; y < h; y++) {
-    const gy = (y / Math.max(1, h - 1)) * (gh - 1);
+    const gy = y * yStep;
     const gy0 = Math.floor(gy);
-    const gy1 = Math.min(gh - 1, gy0 + 1);
+    const gy1 = gy0 + 1 < gh ? gy0 + 1 : gy0;
     const fy = gy - gy0;
     const ify = 1 - fy;
+    const rowOffset0 = gy0 * gw;
+    const rowOffset1 = gy1 * gw;
 
     for (let x = 0; x < w; x++) {
-      const gx = (x / Math.max(1, w - 1)) * (gw - 1);
-      const gx0 = Math.floor(gx);
-      const gx1 = Math.min(gw - 1, gx0 + 1);
-      const fx = gx - gx0;
+      const gx0 = gx0Lut[x];
+      const gx1 = gx1Lut[x];
+      const fx = fxLut[x];
       const ifx = 1 - fx;
 
-      const i00 = gy0 * gw + gx0;
-      const i10 = gy0 * gw + gx1;
-      const i01 = gy1 * gw + gx0;
-      const i11 = gy1 * gw + gx1;
+      const i00 = rowOffset0 + gx0;
+      const i10 = rowOffset0 + gx1;
+      const i01 = rowOffset1 + gx0;
+      const i11 = rowOffset1 + gx1;
 
       const w00 = ifx * ify;
       const w10 = fx * ify;
@@ -811,26 +826,24 @@ export function enhanceDigitalPage(flatCanvas: HTMLCanvasElement): HTMLCanvasEle
       const gainG = Math.min(2.1, targetPaperG / localG);
       const gainB = Math.min(2.1, targetPaperB / localB);
 
-      let nr = src[p] * gainR;
-      let ng = src[p + 1] * gainG;
-      let nb = src[p + 2] * gainB;
+      let nr = (src[p] * gainR - 12) * 1.05;
+      let ng = (src[p + 1] * gainG - 12) * 1.05;
+      let nb = (src[p + 2] * gainB - 12) * 1.05;
 
-      nr = (nr - 12) * 1.05;
-      ng = (ng - 12) * 1.05;
-      nb = (nb - 12) * 1.05;
-
-      nr = Math.max(0, Math.min(255, nr));
-      ng = Math.max(0, Math.min(255, ng));
-      nb = Math.max(0, Math.min(255, nb));
+      nr = nr < 0 ? 0 : nr > 255 ? 255 : nr;
+      ng = ng < 0 ? 0 : ng > 255 ? 255 : ng;
+      nb = nb < 0 ? 0 : nb > 255 ? 255 : nb;
 
       const lum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
-      const chroma = Math.max(nr, ng, nb) - Math.min(nr, ng, nb);
+      const maxC = nr > ng ? (nr > nb ? nr : nb) : ng > nb ? ng : nb;
+      const minC = nr < ng ? (nr < nb ? nr : nb) : ng < nb ? ng : nb;
+      const chroma = maxC - minC;
 
       if (lum > 212 && chroma < 26) {
         const paperMix = Math.min(1, (lum - 212) / 34) * (1 - chroma / 30);
-        nr = nr + (targetPaperR - nr) * paperMix;
-        ng = ng + (targetPaperG - ng) * paperMix;
-        nb = nb + (targetPaperB - nb) * paperMix;
+        nr += (targetPaperR - nr) * paperMix;
+        ng += (targetPaperG - ng) * paperMix;
+        nb += (targetPaperB - nb) * paperMix;
       } else if (chroma > 22 && lum < 235) {
         const satBoost = 1.07;
         nr = Math.max(0, Math.min(255, lum + (nr - lum) * satBoost));
@@ -845,34 +858,36 @@ export function enhanceDigitalPage(flatCanvas: HTMLCanvasElement): HTMLCanvasEle
     }
   }
 
-  // Mild 3x3 unsharp mask to restore crisp typography after perspective warp
-  const sharpened = outCtx.createImageData(w, h);
-  const sDst = sharpened.data;
+  // Mild 3x3 unsharp mask reusing the already-consumed srcImgData buffer (avoids an extra 6MB allocation)
   const amount = 0.24;
-
   for (let y = 0; y < h; y++) {
-    const ym = Math.max(0, y - 1);
-    const yp = Math.min(h - 1, y + 1);
-    for (let x = 0; x < w; x++) {
-      const xm = Math.max(0, x - 1);
-      const xp = Math.min(w - 1, x + 1);
+    const ym = y > 0 ? y - 1 : 0;
+    const yp = y + 1 < h ? y + 1 : h - 1;
+    const rowC = y * w;
+    const rowU = ym * w;
+    const rowD = yp * w;
 
-      const c = (y * w + x) * 4;
-      const u = (ym * w + x) * 4;
-      const d = (yp * w + x) * 4;
-      const l = (y * w + xm) * 4;
-      const r = (y * w + xp) * 4;
+    for (let x = 0; x < w; x++) {
+      const xm = x > 0 ? x - 1 : 0;
+      const xp = x + 1 < w ? x + 1 : w - 1;
+
+      const c = (rowC + x) * 4;
+      const u = (rowU + x) * 4;
+      const d = (rowD + x) * 4;
+      const l = (rowC + xm) * 4;
+      const r = (rowC + xp) * 4;
 
       for (let ch = 0; ch < 3; ch++) {
         const center = dst[c + ch];
         const blur = (dst[u + ch] + dst[d + ch] + dst[l + ch] + dst[r + ch]) * 0.25;
-        sDst[c + ch] = Math.max(0, Math.min(255, center + (center - blur) * amount));
+        const v = center + (center - blur) * amount;
+        src[c + ch] = v < 0 ? 0 : v > 255 ? 255 : v;
       }
-      sDst[c + 3] = 255;
+      src[c + 3] = 255;
     }
   }
 
-  outCtx.putImageData(sharpened, 0, 0);
+  outCtx.putImageData(srcImgData, 0, 0);
   return outCanvas;
 }
 

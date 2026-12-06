@@ -3,11 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { BookshelfView } from './components/BookshelfView';
-import { ReaderView } from './components/ReaderView';
-import { ScannerView } from './components/ScannerView';
 import { ensureStarterBookSeeded, restoreStarterBook } from './data/starterBook';
+
+const ReaderView = lazy(() =>
+  import('./components/ReaderView').then((m) => ({ default: m.ReaderView }))
+);
+const ScannerView = lazy(() =>
+  import('./components/ScannerView').then((m) => ({ default: m.ScannerView }))
+);
 import {
   deleteBook,
   getBookWithPages,
@@ -111,28 +116,44 @@ export default function App() {
 
   if (screen === 'scanner') {
     return (
-      <ScannerView
-        onBack={() => setScreen('shelf')}
-        saveBook={handleSaveNewBook}
-        onBookSaved={(bookId) => {
-          void handleOpenBook(bookId);
-        }}
-      />
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-[#FBFBF8] text-sm font-medium text-[#52607A]">
+            Opening book scanner...
+          </div>
+        }
+      >
+        <ScannerView
+          onBack={() => setScreen('shelf')}
+          saveBook={handleSaveNewBook}
+          onBookSaved={(bookId) => {
+            void handleOpenBook(bookId);
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (screen === 'reader' && activeBook) {
     return (
-      <ReaderView
-        book={activeBook}
-        pages={activePages}
-        onBack={() => {
-          setActiveBook(null);
-          setActivePages([]);
-          setScreen('shelf');
-        }}
-        onPageProgressChange={handlePageProgressChange}
-      />
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-[#FBFBF8] text-sm font-medium text-[#52607A]">
+            Opening storybook...
+          </div>
+        }
+      >
+        <ReaderView
+          book={activeBook}
+          pages={activePages}
+          onBack={() => {
+            setActiveBook(null);
+            setActivePages([]);
+            setScreen('shelf');
+          }}
+          onPageProgressChange={handlePageProgressChange}
+        />
+      </Suspense>
     );
   }
 
