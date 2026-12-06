@@ -2,13 +2,35 @@ import type { PhonicsChunk, WordToken } from '../types/book';
 import { normalizeWord } from './phonicsEngine';
 
 export type SpeechSpeed = 'slow' | 'normal';
+export type SupertonicVoiceId = 'F1' | 'F2' | 'F3' | 'M1' | 'M2' | 'M3';
+export type TtsVoiceOption = SupertonicVoiceId | 'device';
+
+export const SUPERTONIC_VOICES: { id: SupertonicVoiceId; label: string }[] = [
+  { id: 'F1', label: 'Clara · Warm Storyteller' },
+  { id: 'F2', label: 'Sunny · Gentle & Bright' },
+  { id: 'F3', label: 'Maya · Expressive' },
+  { id: 'M1', label: 'Oliver · Calm Storyteller' },
+  { id: 'M2', label: 'Arthur · Warm & Deep' },
+  { id: 'M3', label: 'Leo · Friendly' },
+];
+
+export interface TtsStatusSnapshot {
+  state: 'idle' | 'loading' | 'ready' | 'error';
+  progress: number | null;
+  error?: string;
+}
 
 let activePlaybackId = 0;
 let sharedAudioCtx: AudioContext | null = null;
+let activeBufferSource: AudioBufferSourceNode | null = null;
+let activeTimelineTimer: number | null = null;
+let activeResolvePlay: (() => void) | null = null;
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Ctx) return null;
   if (!sharedAudioCtx) {
     sharedAudioCtx = new Ctx();
@@ -62,6 +84,293 @@ export function playCelebrationChime(): void {
   }
 }
 
+// --- Supertonic 2 On-Device Neural TTS Manager ---
+
+interface CachedTtsAudio {
+  samples: Float32Array;
+  sampleRate: number;
+}
+
+let sharedTtsWorker: Worker | null = null;
+let ttsJobCounter = 0;
+let ttsSnapshot: TtsStatusSnapshot = { state: 'idle', progress: null };
+const ttsListeners = new Set<(snap: TtsStatusSnapshot) => void>();
+const ttsAudioCache = new Map<string, CachedTtsAudio>();
+const pendingTtsJobs = new Map<
+  number,
+  {
+    cacheKey: string;
+    resolve: (audio: CachedTtsAudio) => void;
+    reject: (err: Error) => void;
+  }
+>();
+const inFlightCacheLookups = new Map<string, Promise<CachedTtsAudio>>();
+
+function emitTtsStatus(next: TtsStatusSnapshot): void {
+  ttsSnapshot = next;
+  ttsListeners.forEach((cb) => cb(next));
+}
+
+export function getTtsStatus(): TtsStatusSnapshot {
+  return ttsSnapshot;
+}
+
+export function subscribeTtsStatus(cb: (snap: TtsStatusSnapshot) => void): () => void {
+  ttsListeners.add(cb);
+  cb(ttsSnapshot);
+  return () => {
+    ttsListeners.delete(cb);
+  };
+}
+
+export async function isSupertonicCachedInBrowser(): Promise<boolean> {
+  if (typeof caches === 'undefined') return false;
+  try {
+    const cache = await caches.open('transformers-cache');
+    const keys = await cache.keys();
+    return keys.some(
+      (req) => req.url.includes('Supertonic-TTS-2-ONNX') && req.url.includes('voice_decoder')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getOrCreateTtsWorker(): Worker {
+  if (!sharedTtsWorker) {
+    sharedTtsWorker = new Worker(new URL('../workers/tts.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    sharedTtsWorker.addEventListener('message', (ev: MessageEvent) => {
+      const msg = ev.data as
+        | { type: 'PROGRESS'; progress: number }
+        | { type: 'READY' }
+        | { type: 'AUDIO'; jobId: number; audio: Float32Array; sampleRate: number }
+        | { type: 'ERROR'; jobId?: number; error: string };
+
+      if (msg.type === 'PROGRESS') {
+        if (ttsSnapshot.state !== 'ready') {
+          emitTtsStatus({ state: 'loading', progress: msg.progress });
+        }
+        return;
+      }
+
+      if (msg.type === 'READY') {
+        emitTtsStatus({ state: 'ready', progress: null });
+        return;
+      }
+
+      if (msg.type === 'AUDIO') {
+        const pending = pendingTtsJobs.get(msg.jobId);
+        if (pending) {
+          pendingTtsJobs.delete(msg.jobId);
+          const item: CachedTtsAudio = {
+            samples: msg.audio,
+            sampleRate: msg.sampleRate,
+          };
+          // Keep LRU cache bounded
+          if (ttsAudioCache.size > 80) {
+            const firstKey = ttsAudioCache.keys().next().value;
+            if (firstKey) ttsAudioCache.delete(firstKey);
+          }
+          ttsAudioCache.set(pending.cacheKey, item);
+          pending.resolve(item);
+        }
+        return;
+      }
+
+      if (msg.type === 'ERROR') {
+        if (typeof msg.jobId === 'number') {
+          const pending = pendingTtsJobs.get(msg.jobId);
+          if (pending) {
+            pendingTtsJobs.delete(msg.jobId);
+            pending.reject(new Error(msg.error));
+          }
+        } else {
+          emitTtsStatus({ state: 'error', progress: null, error: msg.error });
+        }
+      }
+    });
+  }
+  return sharedTtsWorker;
+}
+
+export function preloadSupertonicVoice(voiceId: SupertonicVoiceId = 'F1'): void {
+  if (typeof Worker === 'undefined') return;
+  if (ttsSnapshot.state === 'ready' || ttsSnapshot.state === 'loading') return;
+  emitTtsStatus({ state: 'loading', progress: 0 });
+  const worker = getOrCreateTtsWorker();
+  worker.postMessage({ type: 'LOAD', voiceId });
+}
+
+function synthesizeWithSupertonic(
+  text: string,
+  voiceId: SupertonicVoiceId,
+  speedNum: number,
+  steps = 5
+): Promise<CachedTtsAudio> {
+  if (typeof Worker === 'undefined') {
+    return Promise.reject(new Error('Web Workers are unavailable in this browser.'));
+  }
+
+  const cacheKey = `${voiceId}|${speedNum.toFixed(2)}|${steps}|${text}`;
+  const cached = ttsAudioCache.get(cacheKey);
+  if (cached) {
+    return Promise.resolve(cached);
+  }
+
+  const existingInFlight = inFlightCacheLookups.get(cacheKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  if (ttsSnapshot.state === 'idle' || ttsSnapshot.state === 'error') {
+    emitTtsStatus({ state: 'loading', progress: 0 });
+  }
+
+  const worker = getOrCreateTtsWorker();
+  const jobId = ++ttsJobCounter;
+
+  const promise = new Promise<CachedTtsAudio>((resolve, reject) => {
+    pendingTtsJobs.set(jobId, { cacheKey, resolve, reject });
+    worker.postMessage({
+      type: 'SYNTH',
+      jobId,
+      text,
+      voiceId,
+      speed: speedNum,
+      steps,
+    });
+  }).finally(() => {
+    inFlightCacheLookups.delete(cacheKey);
+  });
+
+  inFlightCacheLookups.set(cacheKey, promise);
+  return promise;
+}
+
+function estimateWordWeight(word: WordToken): number {
+  const clean = word.normalized.replace(/[^a-z]/g, '');
+  const vowelGroups = (clean.match(/[aeiouy]+/g) ?? []).length;
+  const syllables = Math.max(1, vowelGroups);
+  const punctPause = /[,;:]$/.test(word.text) ? 1.4 : /[.!?]$/.test(word.text) ? 0.6 : 0;
+  return Math.max(1.5, syllables * 1.9 + clean.length * 0.35 + punctPause);
+}
+
+function playPcmAudio(
+  audio: CachedTtsAudio,
+  sessionId: number,
+  wordTimeline?: {
+    words: WordToken[];
+    onWordIndex: (idx: number) => void;
+  }
+): Promise<void> {
+  return new Promise((resolve) => {
+    if (sessionId !== activePlaybackId) {
+      resolve();
+      return;
+    }
+
+    const ctx = getAudioContext();
+    if (!ctx) {
+      resolve();
+      return;
+    }
+
+    const playNow = () => {
+      if (sessionId !== activePlaybackId) {
+        resolve();
+        return;
+      }
+
+      const { samples, sampleRate } = audio;
+      const buf = ctx.createBuffer(1, samples.length, sampleRate);
+      buf.getChannelData(0).set(samples);
+
+      const source = ctx.createBufferSource();
+      source.buffer = buf;
+      source.connect(ctx.destination);
+      activeBufferSource = source;
+
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (activeBufferSource === source) activeBufferSource = null;
+        if (activeTimelineTimer !== null) {
+          window.clearInterval(activeTimelineTimer);
+          activeTimelineTimer = null;
+        }
+        if (activeResolvePlay === finish) activeResolvePlay = null;
+        resolve();
+      };
+      activeResolvePlay = finish;
+
+      if (wordTimeline && wordTimeline.words.length > 0) {
+        // Detect leading/trailing silence boundaries so word highlights align with speech
+        let firstActiveSample = 0;
+        let lastActiveSample = samples.length - 1;
+        const thresh = 0.012;
+        while (firstActiveSample < samples.length && Math.abs(samples[firstActiveSample]) < thresh) {
+          firstActiveSample++;
+        }
+        while (lastActiveSample > firstActiveSample && Math.abs(samples[lastActiveSample]) < thresh) {
+          lastActiveSample--;
+        }
+
+        const startSec = firstActiveSample / sampleRate;
+        const endSec = Math.max(startSec + 0.15, lastActiveSample / sampleRate);
+        const spokenDuration = endSec - startSec;
+
+        const weights = wordTimeline.words.map(estimateWordWeight);
+        const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+        const ranges: { start: number; end: number; wordIndex: number }[] = [];
+        let acc = startSec;
+        wordTimeline.words.forEach((w, idx) => {
+          const dur = (weights[idx] / totalWeight) * spokenDuration;
+          ranges.push({ start: acc, end: acc + dur, wordIndex: w.index });
+          acc += dur;
+        });
+
+        const startedAtCtx = ctx.currentTime;
+        let lastEmittedWord = -1;
+
+        wordTimeline.onWordIndex(wordTimeline.words[0].index);
+        lastEmittedWord = wordTimeline.words[0].index;
+
+        activeTimelineTimer = window.setInterval(() => {
+          if (sessionId !== activePlaybackId) {
+            finish();
+            return;
+          }
+          const elapsed = ctx.currentTime - startedAtCtx;
+          const hit =
+            ranges.find((r) => elapsed >= r.start && elapsed < r.end) ??
+            (elapsed >= endSec ? ranges[ranges.length - 1] : ranges[0]);
+          if (hit && hit.wordIndex !== lastEmittedWord) {
+            lastEmittedWord = hit.wordIndex;
+            wordTimeline.onWordIndex(hit.wordIndex);
+          }
+        }, 35);
+      }
+
+      source.onended = finish;
+      source.start();
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx
+        .resume()
+        .then(playNow)
+        .catch(() => playNow());
+    } else {
+      playNow();
+    }
+  });
+}
+
+// --- Browser SpeechSynthesis Fallback ---
+
 function selectWarmEnglishVoice(): SpeechSynthesisVoice | null {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
   const voices = window.speechSynthesis.getVoices();
@@ -91,6 +400,30 @@ function selectWarmEnglishVoice(): SpeechSynthesisVoice | null {
 
 export function stopAllSpeech(): void {
   activePlaybackId += 1;
+  if (activeTimelineTimer !== null) {
+    window.clearInterval(activeTimelineTimer);
+    activeTimelineTimer = null;
+  }
+  if (activeBufferSource) {
+    try {
+      activeBufferSource.onended = null;
+      activeBufferSource.stop();
+    } catch {
+      // Ignore already-stopped source
+    }
+    activeBufferSource = null;
+  }
+  if (activeResolvePlay) {
+    activeResolvePlay();
+    activeResolvePlay = null;
+  }
+  if (sharedTtsWorker && pendingTtsJobs.size > 0) {
+    for (const [jobId, job] of pendingTtsJobs.entries()) {
+      sharedTtsWorker.postMessage({ type: 'CANCEL', jobId });
+      job.reject(new Error('Cancelled'));
+    }
+    pendingTtsJobs.clear();
+  }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.cancel();
   }
@@ -128,7 +461,6 @@ function speakUtterance(
 
     utterance.onend = finish;
     utterance.onerror = finish;
-    // Safety timeout in case mobile browsers drop onend occasionally
     const safetyMs = Math.max(1800, text.length * 160);
     setTimeout(finish, safetyMs);
 
@@ -140,25 +472,99 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function speakTextSmart(
+  text: string,
+  options: {
+    voiceOption: TtsVoiceOption;
+    speedNum: number;
+    deviceRate: number;
+    sessionId: number;
+    steps?: number;
+    wordTimeline?: {
+      words: WordToken[];
+      onWordIndex: (idx: number) => void;
+    };
+  }
+): Promise<void> {
+  if (options.sessionId !== activePlaybackId) return;
+
+  if (options.voiceOption !== 'device') {
+    try {
+      const audio = await synthesizeWithSupertonic(
+        text,
+        options.voiceOption,
+        options.speedNum,
+        options.steps ?? 5
+      );
+      if (options.sessionId !== activePlaybackId) return;
+      await playPcmAudio(audio, options.sessionId, options.wordTimeline);
+      return;
+    } catch {
+      if (options.sessionId !== activePlaybackId) return;
+      // Seamless fallback to device speechSynthesis if worker/offline fails
+    }
+  }
+
+  if (options.wordTimeline && options.wordTimeline.words.length > 0) {
+    for (const w of options.wordTimeline.words) {
+      if (options.sessionId !== activePlaybackId) return;
+      options.wordTimeline.onWordIndex(w.index);
+      const clean = w.text.replace(/[^a-zA-Z0-9'-]/g, '') || w.text;
+      await speakUtterance(clean, options.deviceRate, options.sessionId, 1.05);
+      if (options.sessionId !== activePlaybackId) return;
+      await sleep(/[.!?]$/.test(w.text) ? 240 : 80);
+    }
+  } else {
+    await speakUtterance(text, options.deviceRate, options.sessionId, 1.04);
+  }
+}
+
 export async function speakPhonicsAndWord(
   word: WordToken,
   options: {
     speed: SpeechSpeed;
+    voiceOption?: TtsVoiceOption;
     onChunkActive: (chunkIndex: number | null) => void;
     onWholeWordActive?: (active: boolean) => void;
     onDone: () => void;
   }
 ): Promise<void> {
   stopAllSpeech();
+  getAudioContext();
   const sessionId = activePlaybackId;
+  const voiceOption = options.voiceOption ?? 'F1';
+  const wordSpeedNum = options.speed === 'slow' ? 0.9 : 1.02;
+  const chunkSpeedNum = options.speed === 'slow' ? 0.85 : 0.96;
   const chunkRate = options.speed === 'slow' ? 0.72 : 0.85;
   const wordRate = options.speed === 'slow' ? 0.78 : 0.92;
   const cleanSpeak = word.text.replace(/[^a-zA-Z0-9'-]/g, '') || word.text;
+  const wordPrompt = voiceOption === 'device' ? cleanSpeak : `${cleanSpeak}.`;
+
+  // Pre-synthesize phonics chunks in the background while the whole word loads/plays
+  if (voiceOption !== 'device' && word.phonicsChunks.length > 1) {
+    void (async () => {
+      try {
+        await synthesizeWithSupertonic(wordPrompt, voiceOption, wordSpeedNum, 5);
+        for (const ch of word.phonicsChunks) {
+          if (sessionId !== activePlaybackId) break;
+          await synthesizeWithSupertonic(`${ch.soundSpeak}.`, voiceOption, chunkSpeedNum, 5);
+        }
+      } catch {
+        // Fallback handled during playback
+      }
+    })();
+  }
 
   // 1. Always say the whole word first
   options.onChunkActive(null);
   options.onWholeWordActive?.(true);
-  await speakUtterance(cleanSpeak, wordRate, sessionId, 1.04);
+  await speakTextSmart(wordPrompt, {
+    voiceOption,
+    speedNum: wordSpeedNum,
+    deviceRate: wordRate,
+    sessionId,
+    steps: 5,
+  });
   if (sessionId !== activePlaybackId) return;
   options.onWholeWordActive?.(false);
 
@@ -171,15 +577,25 @@ export async function speakPhonicsAndWord(
     return;
   }
 
-  await sleep(240);
+  await sleep(220);
 
   // 2. Then sound out each phonics chunk sequentially
   for (let i = 0; i < word.phonicsChunks.length; i++) {
     if (sessionId !== activePlaybackId) return;
     options.onChunkActive(i);
-    await speakUtterance(word.phonicsChunks[i].soundSpeak, chunkRate, sessionId, 1.06);
+    const chunkPrompt =
+      voiceOption === 'device'
+        ? word.phonicsChunks[i].soundSpeak
+        : `${word.phonicsChunks[i].soundSpeak}.`;
+    await speakTextSmart(chunkPrompt, {
+      voiceOption,
+      speedNum: chunkSpeedNum,
+      deviceRate: chunkRate,
+      sessionId,
+      steps: 5,
+    });
     if (sessionId !== activePlaybackId) return;
-    await sleep(170);
+    await sleep(160);
   }
 
   if (sessionId === activePlaybackId) {
@@ -191,21 +607,57 @@ export async function speakPhonicsAndWord(
 
 export async function speakSinglePhonicsChunk(
   chunk: PhonicsChunk,
-  speed: SpeechSpeed
+  speed: SpeechSpeed,
+  voiceOption: TtsVoiceOption = 'F1'
 ): Promise<void> {
   stopAllSpeech();
+  getAudioContext();
   const sessionId = activePlaybackId;
-  await speakUtterance(chunk.soundSpeak, speed === 'slow' ? 0.7 : 0.82, sessionId, 1.06);
+  const prompt = voiceOption === 'device' ? chunk.soundSpeak : `${chunk.soundSpeak}.`;
+  await speakTextSmart(prompt, {
+    voiceOption,
+    speedNum: speed === 'slow' ? 0.85 : 0.96,
+    deviceRate: speed === 'slow' ? 0.7 : 0.82,
+    sessionId,
+    steps: 5,
+  });
 }
 
 export async function speakSingleWordOnly(
   word: WordToken,
-  speed: SpeechSpeed
+  speed: SpeechSpeed,
+  voiceOption: TtsVoiceOption = 'F1'
 ): Promise<void> {
   stopAllSpeech();
+  getAudioContext();
   const sessionId = activePlaybackId;
   const cleanSpeak = word.text.replace(/[^a-zA-Z0-9'-]/g, '') || word.text;
-  await speakUtterance(cleanSpeak, speed === 'slow' ? 0.74 : 0.9, sessionId, 1.05);
+  const prompt = voiceOption === 'device' ? cleanSpeak : `${cleanSpeak}.`;
+  await speakTextSmart(prompt, {
+    voiceOption,
+    speedNum: speed === 'slow' ? 0.9 : 1.02,
+    deviceRate: speed === 'slow' ? 0.74 : 0.9,
+    sessionId,
+    steps: 5,
+  });
+}
+
+function groupWordsIntoSentences(words: WordToken[]): WordToken[][] {
+  const sentences: WordToken[][] = [];
+  let cur: WordToken[] = [];
+  for (const w of words) {
+    cur.push(w);
+    const endsSentence = /[.!?]["')\]]*$/.test(w.text);
+    const tooLongAtBreak = w.lineBreakAfter && cur.length >= 10;
+    if (endsSentence || tooLongAtBreak) {
+      sentences.push(cur);
+      cur = [];
+    }
+  }
+  if (cur.length > 0) {
+    sentences.push(cur);
+  }
+  return sentences;
 }
 
 export async function readWholePageAloud(
@@ -213,22 +665,56 @@ export async function readWholePageAloud(
   startIndex: number,
   options: {
     speed: SpeechSpeed;
+    voiceOption?: TtsVoiceOption;
     onWordIndex: (idx: number) => void;
     onDone: () => void;
   }
 ): Promise<void> {
   stopAllSpeech();
+  getAudioContext();
   const sessionId = activePlaybackId;
-  const rate = options.speed === 'slow' ? 0.72 : 0.88;
+  const voiceOption = options.voiceOption ?? 'F1';
+  const speedNum = options.speed === 'slow' ? 0.9 : 1.04;
+  const deviceRate = options.speed === 'slow' ? 0.72 : 0.88;
 
-  for (let i = startIndex; i < words.length; i++) {
+  const remaining = words.slice(startIndex);
+  const sentences = groupWordsIntoSentences(remaining);
+
+  for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
     if (sessionId !== activePlaybackId) return;
-    options.onWordIndex(i);
-    const clean = words[i].text.replace(/[^a-zA-Z0-9'-]/g, '') || words[i].text;
-    await speakUtterance(clean, rate, sessionId, 1.05);
+    const sentenceWords = sentences[sIdx];
+    const sentenceText = sentenceWords.map((w) => w.text).join(' ');
+
+    // Pre-synthesize the next sentence while this sentence synthesizes/plays
+    const nextSentenceWords = sentences[sIdx + 1];
+    if (voiceOption !== 'device' && nextSentenceWords) {
+      const nextText = nextSentenceWords.map((w) => w.text).join(' ');
+      void synthesizeWithSupertonic(sentenceText, voiceOption, speedNum, 6)
+        .then(() => {
+          if (sessionId === activePlaybackId) {
+            return synthesizeWithSupertonic(nextText, voiceOption, speedNum, 6);
+          }
+          return undefined;
+        })
+        .catch(() => {});
+    }
+
+    await speakTextSmart(sentenceText, {
+      voiceOption,
+      speedNum,
+      deviceRate,
+      sessionId,
+      steps: 6,
+      wordTimeline: {
+        words: sentenceWords,
+        onWordIndex: options.onWordIndex,
+      },
+    });
+
     if (sessionId !== activePlaybackId) return;
-    const pauseMs = /[.!?]$/.test(words[i].text) ? 280 : 90;
-    await sleep(pauseMs);
+    if (sIdx < sentences.length - 1) {
+      await sleep(210);
+    }
   }
 
   if (sessionId === activePlaybackId) {

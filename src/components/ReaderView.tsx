@@ -14,17 +14,23 @@ import { segmentWordPhonics, splitWordByPhonicsChunks } from '../services/phonic
 import {
   doesSpokenMatchTarget,
   isSpeechRecognitionSupported,
+  isSupertonicCachedInBrowser,
   listAudioInputDevices,
   playCelebrationChime,
   playSoftTapTone,
+  preloadSupertonicVoice,
   readWholePageAloud,
   speakPhonicsAndWord,
   speakSinglePhonicsChunk,
   speakSingleWordOnly,
   stopAllSpeech,
+  subscribeTtsStatus,
+  SUPERTONIC_VOICES,
   VoiceFollowAlongController,
   type AudioInputDeviceInfo,
   type SpeechSpeed,
+  type TtsStatusSnapshot,
+  type TtsVoiceOption,
 } from '../services/speechEngine';
 import type { Book, BookPage, WordToken } from '../types/book';
 
@@ -72,6 +78,21 @@ export function ReaderView({
   const [activeChunkIndex, setActiveChunkIndex] = useState<number | null>(null);
   const [isSpeakingWholeWord, setIsSpeakingWholeWord] = useState(false);
   const [isReadingPageAloud, setIsReadingPageAloud] = useState(false);
+  const [voiceOption, setVoiceOption] = useState<TtsVoiceOption>(() => {
+    try {
+      const saved = localStorage.getItem('peekabook_tts_voice');
+      if (saved === 'device' || (saved && /^(F[1-3]|M[1-3])$/.test(saved))) {
+        return saved as TtsVoiceOption;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return 'F1';
+  });
+  const [ttsStatus, setTtsStatus] = useState<TtsStatusSnapshot>({
+    state: 'idle',
+    progress: null,
+  });
 
   const currentPage = pages[pageIndex];
   const words = useMemo(() => {
@@ -120,7 +141,20 @@ export function ReaderView({
     refreshDevices();
     navigator.mediaDevices?.addEventListener?.('devicechange', refreshDevices);
 
+    const unsubscribeTts = subscribeTtsStatus((snap) => {
+      setTtsStatus(snap);
+    });
+
+    if (voiceOption !== 'device') {
+      void isSupertonicCachedInBrowser().then((cached) => {
+        if (cached) {
+          preloadSupertonicVoice(voiceOption);
+        }
+      });
+    }
+
     return () => {
+      unsubscribeTts();
       navigator.mediaDevices?.removeEventListener?.('devicechange', refreshDevices);
       stopAllSpeech();
       trackerRef.current?.stop();
@@ -131,6 +165,7 @@ export function ReaderView({
         window.clearTimeout(hearingHoldTimerRef.current);
       }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const advanceToWord = useCallback(
@@ -290,6 +325,22 @@ export function ReaderView({
     }
   };
 
+  const handleSelectVoiceOption = (nextVoice: TtsVoiceOption) => {
+    stopAllSpeech();
+    setIsReadingPageAloud(false);
+    setActiveChunkIndex(null);
+    setIsSpeakingWholeWord(false);
+    setVoiceOption(nextVoice);
+    try {
+      localStorage.setItem('peekabook_tts_voice', nextVoice);
+    } catch {
+      // Ignore storage errors
+    }
+    if (nextVoice !== 'device') {
+      preloadSupertonicVoice(nextVoice);
+    }
+  };
+
   const handleWordTap = (word: WordToken) => {
     playSoftTapTone();
     setIsReadingPageAloud(false);
@@ -303,6 +354,7 @@ export function ReaderView({
 
     void speakPhonicsAndWord(word, {
       speed,
+      voiceOption,
       onChunkActive: (chunkIdx) => setActiveChunkIndex(chunkIdx),
       onWholeWordActive: (active) => setIsSpeakingWholeWord(active),
       onDone: () => {
@@ -330,6 +382,7 @@ export function ReaderView({
     const startFrom = pageComplete ? 0 : wordIndex;
     void readWholePageAloud(words, startFrom, {
       speed,
+      voiceOption,
       onWordIndex: (idx) => setWordIndex(idx),
       onDone: () => {
         setIsReadingPageAloud(false);
@@ -425,6 +478,23 @@ export function ReaderView({
               </button>
             </div>
 
+            <label className="hidden md:inline-flex items-center">
+              <span className="sr-only">Reading voice</span>
+              <select
+                value={voiceOption}
+                onChange={(e) => handleSelectVoiceOption(e.target.value as TtsVoiceOption)}
+                aria-label="Reading voice"
+                className="max-w-[165px] truncate px-2.5 py-1.5 min-h-[38px] rounded-xl border border-[#E5E2DC] bg-white text-xs font-semibold text-[#18243E] focus:outline-none focus:border-[#0284C7] cursor-pointer"
+              >
+                {SUPERTONIC_VOICES.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label}
+                  </option>
+                ))}
+                <option value="device">Device Voice (Instant)</option>
+              </select>
+            </label>
+
             <button
               type="button"
               onClick={() => setSpeed((s) => (s === 'slow' ? 'normal' : 'slow'))}
@@ -439,6 +509,38 @@ export function ReaderView({
 
       {/* Main Reading Stage */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 pt-5 pb-28 flex flex-col justify-center gap-5">
+        {/* Supertonic On-Device Neural Voice Loading Indicator */}
+        {voiceOption !== 'device' && ttsStatus.state === 'loading' && (
+          <section
+            aria-label="Loading natural voice"
+            className="rounded-2xl bg-white border border-[#E5E2DC] px-4 py-3 shadow-sm flex flex-col gap-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-semibold text-[#18243E]">
+                  Preparing Supertonic natural voice
+                  {typeof ttsStatus.progress === 'number' ? `... ${ttsStatus.progress}%` : '...'}
+                </p>
+                <p className="text-xs text-[#52607A]">
+                  First-time download, saved locally on this device for offline reading
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleSelectVoiceOption('device')}
+                className="px-3 py-1.5 min-h-[36px] rounded-xl border border-[#E5E2DC] bg-[#FBFBF8] text-xs font-semibold text-[#18243E] hover:bg-[#F2EFE8] cursor-pointer whitespace-nowrap"
+              >
+                Use Instant Device Voice
+              </button>
+            </div>
+            <div className="w-full h-1.5 rounded-full bg-[#EFECE5] overflow-hidden">
+              <div
+                className="h-full bg-[#0284C7] transition-all duration-200"
+                style={{ width: `${Math.max(4, ttsStatus.progress ?? 4)}%` }}
+              />
+            </div>
+          </section>
+        )}
         {/* Live Voice Feedback & Microphone Selector Panel */}
         {isListening && (
           <section
@@ -637,19 +739,34 @@ export function ReaderView({
                   </div>
                 )}
 
-                {/* Subtle instructions + mobile-friendly Next Word control */}
-                <div className="pt-1 flex flex-wrap items-center justify-between gap-3">
+                {/* Subtle instructions + mobile voice/speed/Next Word controls */}
+                <div className="pt-1 flex flex-wrap items-center justify-between gap-2.5">
                   <p className="text-xs text-[#52607A]">
                     Tap any word to hear its phonics sounds, or tap Listen to Me to read aloud.
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => advanceToWord(pageComplete ? words.length : wordIndex + 1)}
-                    className="sm:hidden inline-flex items-center gap-1 min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E5E2DC] bg-[#FBFBF8] text-xs font-semibold text-[#18243E] cursor-pointer"
-                  >
-                    <span>Next Word</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 md:hidden w-full sm:w-auto justify-between sm:justify-end">
+                    <select
+                      value={voiceOption}
+                      onChange={(e) => handleSelectVoiceOption(e.target.value as TtsVoiceOption)}
+                      aria-label="Reading voice"
+                      className="max-w-[165px] truncate px-2.5 py-1.5 min-h-[40px] rounded-xl border border-[#E5E2DC] bg-[#FBFBF8] text-xs font-semibold text-[#18243E] cursor-pointer"
+                    >
+                      {SUPERTONIC_VOICES.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                      <option value="device">Device Voice (Instant)</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => advanceToWord(pageComplete ? words.length : wordIndex + 1)}
+                      className="sm:hidden inline-flex items-center gap-1 min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E5E2DC] bg-[#FBFBF8] text-xs font-semibold text-[#18243E] cursor-pointer"
+                    >
+                      <span>Next Word</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -778,7 +895,7 @@ export function ReaderView({
                       onClick={() => {
                         setIsSpeakingWholeWord(false);
                         setActiveChunkIndex(cIdx);
-                        void speakSinglePhonicsChunk(chunk, speed).then(() => {
+                        void speakSinglePhonicsChunk(chunk, speed, voiceOption).then(() => {
                           setActiveChunkIndex((cur) => (cur === cIdx ? null : cur));
                         });
                       }}
@@ -807,6 +924,7 @@ export function ReaderView({
                     setIsSpeakingWholeWord(false);
                     void speakPhonicsAndWord(helperWord, {
                       speed,
+                      voiceOption,
                       onChunkActive: (cIdx) => setActiveChunkIndex(cIdx),
                       onWholeWordActive: (active) => setIsSpeakingWholeWord(active),
                       onDone: () => {
@@ -826,7 +944,7 @@ export function ReaderView({
                   onClick={() => {
                     setActiveChunkIndex(null);
                     setIsSpeakingWholeWord(true);
-                    void speakSingleWordOnly(helperWord, speed).then(() => {
+                    void speakSingleWordOnly(helperWord, speed, voiceOption).then(() => {
                       setIsSpeakingWholeWord(false);
                     });
                   }}

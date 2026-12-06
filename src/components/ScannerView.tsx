@@ -4,17 +4,32 @@ import {
   ArrowUp,
   Camera,
   Check,
+  Crop,
   ImagePlus,
   Loader2,
   Plus,
   RefreshCw,
   Scissors,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { cropRegionFromDataUrl, scanPageImage, warmUpOcrWorker } from '../services/ocrAndCropper';
+import {
+  cropRegionFromDataUrl,
+  reprocessPageVisualsOnly,
+  scanPageImage,
+  warmUpOcrWorker,
+} from '../services/ocrAndCropper';
+import { FULL_FRAME_QUAD } from '../services/pageScannerEnhancer';
 import { buildWordTokensFromText } from '../services/phonicsEngine';
-import type { BboxNorm, Book, BookPage, DraftScannedPage } from '../types/book';
+import type {
+  BboxNorm,
+  Book,
+  BookPage,
+  DraftScannedPage,
+  PageEnhanceMode,
+  PageQuad,
+} from '../types/book';
 
 interface ScannerViewProps {
   onBack: () => void;
@@ -39,9 +54,19 @@ export function ScannerView({ onBack, onBookSaved, saveBook }: ScannerViewProps)
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [bookTitle, setBookTitle] = useState('');
   const [showCropEditor, setShowCropEditor] = useState(false);
+  const [showBoundsEditor, setShowBoundsEditor] = useState(false);
+  const [draftQuad, setDraftQuad] = useState<PageQuad>(FULL_FRAME_QUAD);
+  const [isReprocessing, setIsReprocessing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const boundsCanvasRef = useRef<HTMLDivElement | null>(null);
+  const draggingCornerRef = useRef<number | null>(null);
 
   const selectedPage = draftPages[selectedIndex] ?? null;
+
+  useEffect(() => {
+    setShowBoundsEditor(false);
+    setDraftQuad(selectedPage?.pageQuad ?? FULL_FRAME_QUAD);
+  }, [selectedPage?.tempId, selectedPage?.pageQuad]);
 
   useEffect(() => {
     void warmUpOcrWorker();
@@ -123,7 +148,7 @@ export function ScannerView({ onBack, onBookSaved, saveBook }: ScannerViewProps)
     try {
       const scanned = await scanPageImage(videoRef.current, (pct, st) => {
         setScanProgress(Math.max(12, pct));
-        setScanStatus(st === 'recognizing text' ? 'Reading words on page...' : 'Preparing on-device OCR...');
+        setScanStatus(st || 'Flattening & cleaning lighting...');
       });
       setDraftPages((prev) => {
         const next = [...prev, scanned];
@@ -152,8 +177,15 @@ export function ScannerView({ onBack, onBookSaved, saveBook }: ScannerViewProps)
             ? `Scanning photo ${i + 1} of ${fileArray.length}...`
             : 'Reading words on page...'
         );
-        const scanned = await scanPageImage(fileArray[i], (pct) => {
+        const scanned = await scanPageImage(fileArray[i], (pct, st) => {
           setScanProgress(Math.max(10, pct));
+          if (st) {
+            setScanStatus(
+              fileArray.length > 1
+                ? `Photo ${i + 1}/${fileArray.length}: ${st}`
+                : st
+            );
+          }
         });
         setDraftPages((prev) => {
           const next = [...prev, scanned];
@@ -208,6 +240,108 @@ export function ScannerView({ onBack, onBookSaved, saveBook }: ScannerViewProps)
       )
     );
     setShowCropEditor(false);
+  };
+
+  const handleChangeEnhanceMode = async (nextMode: PageEnhanceMode) => {
+    if (!selectedPage || !selectedPage.rawPhotoDataUrl || isReprocessing) return;
+    const prevMode = selectedPage.enhanceMode ?? 'digital';
+    if (prevMode === nextMode) return;
+
+    setIsReprocessing(true);
+    setScanError(null);
+    try {
+      const quad = selectedPage.pageQuad ?? FULL_FRAME_QUAD;
+      // Switching between digital <-> natural keeps identical flattened geometry so text & bboxes stay intact
+      if (prevMode !== 'original' && nextMode !== 'original') {
+        const visuals = await reprocessPageVisualsOnly(
+          selectedPage.rawPhotoDataUrl,
+          quad,
+          nextMode,
+          selectedPage.illustrationBbox
+        );
+        setDraftPages((prev) =>
+          prev.map((p, idx) =>
+            idx === selectedIndex
+              ? {
+                  ...p,
+                  ...visuals,
+                  enhanceMode: nextMode,
+                }
+              : p
+          )
+        );
+      } else {
+        // Switching to/from 'original' changes geometry, so re-read OCR & picture box
+        const rescanned = await scanPageImage(selectedPage.rawPhotoDataUrl, {
+          customQuad: nextMode === 'original' ? FULL_FRAME_QUAD : quad,
+          enhanceMode: nextMode,
+        });
+        setDraftPages((prev) =>
+          prev.map((p, idx) =>
+            idx === selectedIndex
+              ? {
+                  ...rescanned,
+                  tempId: p.tempId,
+                  pageQuad: quad,
+                }
+              : p
+          )
+        );
+      }
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : 'Could not update page lighting.');
+    } finally {
+      setIsReprocessing(false);
+    }
+  };
+
+  const handleApplyCustomBounds = async (quadToApply: PageQuad) => {
+    if (!selectedPage?.rawPhotoDataUrl || isReprocessing) return;
+    setIsReprocessing(true);
+    setScanError(null);
+    try {
+      const mode = selectedPage.enhanceMode === 'original' ? 'digital' : selectedPage.enhanceMode ?? 'digital';
+      const rescanned = await scanPageImage(selectedPage.rawPhotoDataUrl, {
+        customQuad: quadToApply,
+        enhanceMode: mode,
+      });
+      setDraftPages((prev) =>
+        prev.map((p, idx) =>
+          idx === selectedIndex
+            ? {
+                ...rescanned,
+                tempId: p.tempId,
+                autoCropped: true,
+              }
+            : p
+        )
+      );
+      setShowBoundsEditor(false);
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : 'Could not flatten selected page area.');
+    } finally {
+      setIsReprocessing(false);
+    }
+  };
+
+  const updateCornerFromPointer = (clientX: number, clientY: number, cornerIdx: number) => {
+    const container = boundsCanvasRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const x = Math.max(0, Math.min(1000, Math.round(((clientX - rect.left) / rect.width) * 1000)));
+    const y = Math.max(0, Math.min(1000, Math.round(((clientY - rect.top) / rect.height) * 1000)));
+    setDraftQuad((prev) => {
+      const next: PageQuad = [
+        { ...prev[0] },
+        { ...prev[1] },
+        { ...prev[2] },
+        { ...prev[3] },
+      ];
+      next[cornerIdx] = { x, y };
+      return next;
+    });
   };
 
   const movePage = (idx: number, direction: -1 | 1) => {
@@ -312,12 +446,21 @@ export function ScannerView({ onBack, onBookSaved, saveBook }: ScannerViewProps)
 
           <div className="relative aspect-[4/3] rounded-2xl overflow-hidden bg-[#18243E] flex items-center justify-center">
             {cameraState === 'ready' ? (
-              <video
-                ref={videoRef}
-                playsInline
-                muted
-                className="w-full h-full object-cover"
-              />
+              <>
+                <video
+                  ref={videoRef}
+                  playsInline
+                  muted
+                  className="w-full h-full object-cover"
+                />
+                {/* Subtle corner framing guide */}
+                <div className="pointer-events-none absolute inset-4">
+                  <span className="absolute top-0 left-0 w-5 h-5 border-t-2 border-l-2 border-white/60 rounded-tl-md" />
+                  <span className="absolute top-0 right-0 w-5 h-5 border-t-2 border-r-2 border-white/60 rounded-tr-md" />
+                  <span className="absolute bottom-0 left-0 w-5 h-5 border-b-2 border-l-2 border-white/60 rounded-bl-md" />
+                  <span className="absolute bottom-0 right-0 w-5 h-5 border-b-2 border-r-2 border-white/60 rounded-br-md" />
+                </div>
+              </>
             ) : (
               <div className="p-6 text-center text-white/90 space-y-3">
                 <Camera className="w-10 h-10 mx-auto text-amber-400" />
@@ -500,6 +643,168 @@ export function ScannerView({ onBack, onBookSaved, saveBook }: ScannerViewProps)
             </div>
           ) : (
             <div className="space-y-6">
+              {/* Digital Page Cleanup & Bounds Controls */}
+              {selectedPage.rawPhotoDataUrl && (
+                <div className="rounded-2xl bg-[#FBFBF8] border border-[#E5E2DC] p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-[#0284C7] shrink-0" />
+                      <span className="text-xs font-semibold text-[#18243E]">
+                        Page Cleanup
+                      </span>
+                      {selectedPage.autoCropped && (
+                        <span className="text-xs text-[#059669] font-medium">
+                          · Book edges straightened
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="inline-flex p-0.5 rounded-xl bg-[#EAE6DC] border border-[#DFDBD0]">
+                        {(
+                          [
+                            { id: 'digital', label: 'Digital Clean' },
+                            { id: 'natural', label: 'Natural Flat' },
+                            { id: 'original', label: 'Original' },
+                          ] as const
+                        ).map((mode) => {
+                          const active = (selectedPage.enhanceMode ?? 'digital') === mode.id;
+                          return (
+                            <button
+                              key={mode.id}
+                              type="button"
+                              disabled={isReprocessing}
+                              onClick={() => void handleChangeEnhanceMode(mode.id)}
+                              className={`px-2.5 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                                active
+                                  ? 'bg-white text-[#18243E] shadow-sm'
+                                  : 'text-[#52607A] hover:text-[#18243E]'
+                              }`}
+                            >
+                              {mode.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isReprocessing}
+                        onClick={() => {
+                          setDraftQuad(selectedPage.pageQuad ?? FULL_FRAME_QUAD);
+                          setShowBoundsEditor((v) => !v);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          showBoundsEditor
+                            ? 'bg-sky-50 border-[#0284C7] text-[#0369A1]'
+                            : 'bg-white border-[#E5E2DC] text-[#18243E] hover:bg-[#F4F2EC]'
+                        }`}
+                      >
+                        <Crop className="w-3.5 h-3.5 text-[#0284C7]" />
+                        <span>{showBoundsEditor ? 'Close Bounds' : 'Adjust Book Bounds'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {showBoundsEditor && (
+                    <div className="pt-2 border-t border-[#E5E2DC] space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs text-[#52607A]">
+                          Drag the 4 corners onto the book&apos;s edges to remove carpet and flatten
+                          the page.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setDraftQuad(FULL_FRAME_QUAD)}
+                          className="text-xs font-semibold text-[#52607A] hover:text-[#18243E] hover:underline cursor-pointer"
+                        >
+                          Use Full Photo
+                        </button>
+                      </div>
+
+                      <div
+                        ref={boundsCanvasRef}
+                        className="relative max-w-md mx-auto rounded-2xl overflow-hidden border border-[#D6D1C7] bg-[#18243E] select-none touch-none"
+                      >
+                        <img
+                          src={selectedPage.rawPhotoDataUrl}
+                          alt="Adjust book page corners"
+                          draggable={false}
+                          className="w-full h-auto block pointer-events-none"
+                        />
+
+                        <svg
+                          viewBox="0 0 1000 1000"
+                          preserveAspectRatio="none"
+                          className="absolute inset-0 w-full h-full pointer-events-none"
+                        >
+                          <polygon
+                            points={draftQuad.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+                            fill="rgba(2, 132, 199, 0.16)"
+                            stroke="#0284C7"
+                            strokeWidth="6"
+                            vectorEffect="non-scaling-stroke"
+                          />
+                        </svg>
+
+                        {draftQuad.map((corner, cIdx) => (
+                          <button
+                            key={cIdx}
+                            type="button"
+                            aria-label={`Drag corner ${cIdx + 1}`}
+                            onPointerDown={(e) => {
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                              draggingCornerRef.current = cIdx;
+                            }}
+                            onPointerMove={(e) => {
+                              if (draggingCornerRef.current !== cIdx) return;
+                              updateCornerFromPointer(e.clientX, e.clientY, cIdx);
+                            }}
+                            onPointerUp={(e) => {
+                              if (draggingCornerRef.current === cIdx) {
+                                draggingCornerRef.current = null;
+                                e.currentTarget.releasePointerCapture(e.pointerId);
+                              }
+                            }}
+                            onPointerCancel={() => {
+                              draggingCornerRef.current = null;
+                            }}
+                            style={{
+                              left: `${corner.x / 10}%`,
+                              top: `${corner.y / 10}%`,
+                            }}
+                            className="absolute -translate-x-1/2 -translate-y-1/2 w-11 h-11 flex items-center justify-center cursor-grab active:cursor-grabbing touch-none"
+                          >
+                            <span className="w-5 h-5 rounded-full bg-[#0284C7] border-2 border-white shadow-md ring-2 ring-[#0284C7]/40" />
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={isReprocessing}
+                          onClick={() => void handleApplyCustomBounds(draftQuad)}
+                          className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-[#0284C7] text-white text-xs sm:text-sm font-semibold hover:bg-[#0369A1] disabled:opacity-50 cursor-pointer"
+                        >
+                          {isReprocessing ? (
+                            <>
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                              <span>Flattening &amp; Reading...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Check className="w-4 h-4" />
+                              <span>Flatten &amp; Re-read Page</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Illustration Preview + Optional Crop Adjustment */}
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -532,13 +837,22 @@ export function ScannerView({ onBack, onBookSaved, saveBook }: ScannerViewProps)
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
                   <div className="space-y-1.5">
-                    <p className="text-xs text-[#52607A]">Full Page Photo</p>
+                    <p className="text-xs text-[#52607A]">
+                      {selectedPage.enhanceMode === 'original'
+                        ? 'Original Page Photo'
+                        : 'Cleaned Digital Page'}
+                    </p>
                     <div className="relative rounded-2xl overflow-hidden border border-[#E5E2DC] bg-[#F3EFE6]">
                       <img
                         src={selectedPage.photoDataUrl}
                         alt={`Scanned page ${selectedIndex + 1}`}
                         className="w-full h-auto block"
                       />
+                      {isReprocessing && (
+                        <div className="absolute inset-0 bg-white/65 backdrop-blur-[1px] flex items-center justify-center">
+                          <Loader2 className="w-6 h-6 animate-spin text-[#0284C7]" />
+                        </div>
+                      )}
                       {selectedPage.illustrationBbox && (
                         <div
                           className="absolute border-2 border-[#0284C7] bg-sky-500/15 pointer-events-none rounded-lg"

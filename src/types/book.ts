@@ -54,9 +54,24 @@ export interface Book {
   isSample?: boolean;
 }
 
+export interface PageCorner {
+  /** Normalized 0..1000 coordinates */
+  x: number;
+  y: number;
+}
+
+/** Order: [topLeft, topRight, bottomRight, bottomLeft] */
+export type PageQuad = [PageCorner, PageCorner, PageCorner, PageCorner];
+
+export type PageEnhanceMode = 'digital' | 'natural' | 'original';
+
 export interface DraftScannedPage {
   tempId: string;
   photoDataUrl: string;
+  rawPhotoDataUrl?: string;
+  pageQuad?: PageQuad;
+  enhanceMode?: PageEnhanceMode;
+  autoCropped?: boolean;
   illustrationDataUrl?: string;
   illustrationBbox?: BboxNorm;
   imageWidth: number;

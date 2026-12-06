@@ -1,39 +1,120 @@
-import { createWorker, PSM, type Worker } from 'tesseract.js';
-import type { BboxNorm, DraftScannedPage, WordToken } from '../types/book';
+import type {
+  BboxNorm,
+  DraftScannedPage,
+  PageEnhanceMode,
+  PageQuad,
+  WordToken,
+} from '../types/book';
+import { processPageCanvas } from './pageScannerEnhancer';
 import { normalizeWord, segmentWordPhonics } from './phonicsEngine';
 
-let workerPromise: Promise<Worker> | null = null;
-let progressSubscriber: ((pct: number, status: string) => void) | null = null;
+interface PaddleWordOut {
+  text: string;
+  conf: number;
+  bbox: BboxNorm;
+}
 
-async function getOcrWorker(): Promise<Worker> {
-  if (!workerPromise) {
-    const baseUrl = new URL(import.meta.env.BASE_URL || '/', window.location.origin).href;
-    workerPromise = createWorker('eng', 1, {
-      workerPath: new URL('tesseract/worker.min.js', baseUrl).href,
-      corePath: new URL('tesseract', baseUrl).href,
-      langPath: new URL('tessdata', baseUrl).href,
-      gzip: true,
-      logger: (msg) => {
-        if (progressSubscriber && typeof msg.progress === 'number') {
-          progressSubscriber(Math.round(msg.progress * 100), msg.status || 'Reading page');
+interface PaddleLineOut {
+  words: PaddleWordOut[];
+}
+
+interface PendingOcrJob {
+  resolve: (lines: PaddleLineOut[]) => void;
+  reject: (err: Error) => void;
+  onProgress?: (pct: number, status: string) => void;
+}
+
+let ocrWorker: Worker | null = null;
+let nextOcrJobId = 1;
+const pendingJobs = new Map<number, PendingOcrJob>();
+
+function getOcrWorker(): Worker {
+  if (!ocrWorker) {
+    ocrWorker = new Worker(new URL('../workers/ocr.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+
+    ocrWorker.addEventListener('message', (event: MessageEvent) => {
+      const msg = event.data as
+        | { type: 'READY' }
+        | { type: 'WARMUP_ERROR'; error?: string }
+        | { type: 'PROGRESS'; jobId?: number; progress: number; status: string }
+        | { type: 'RESULT'; jobId: number; lines: PaddleLineOut[] }
+        | { type: 'ERROR'; jobId: number; error?: string };
+
+      if (msg.type === 'PROGRESS' && typeof msg.jobId === 'number') {
+        const job = pendingJobs.get(msg.jobId);
+        job?.onProgress?.(msg.progress, msg.status);
+        return;
+      }
+
+      if (msg.type === 'RESULT') {
+        const job = pendingJobs.get(msg.jobId);
+        if (job) {
+          pendingJobs.delete(msg.jobId);
+          job.resolve(msg.lines);
         }
-      },
-    }).then(async (worker) => {
-      await worker.setParameters({
-        tessedit_pageseg_mode: PSM.AUTO,
-      });
-      return worker;
+        return;
+      }
+
+      if (msg.type === 'ERROR') {
+        const job = pendingJobs.get(msg.jobId);
+        if (job) {
+          pendingJobs.delete(msg.jobId);
+          job.reject(new Error(msg.error || 'Could not read words on this page.'));
+        }
+      }
+    });
+
+    ocrWorker.addEventListener('error', (err) => {
+      const error = new Error(err.message || 'PaddleOCR worker failed.');
+      for (const [id, job] of pendingJobs.entries()) {
+        pendingJobs.delete(id);
+        job.reject(error);
+      }
+      ocrWorker = null;
     });
   }
-  return workerPromise;
+
+  return ocrWorker;
 }
 
 export async function warmUpOcrWorker(): Promise<void> {
   try {
-    await getOcrWorker();
+    const worker = getOcrWorker();
+    worker.postMessage({ type: 'WARMUP' });
   } catch {
     // Non-fatal warm-up; errors surface when user explicitly scans
   }
+}
+
+function runPaddleOcrOnCanvas(
+  canvas: HTMLCanvasElement,
+  onProgress?: (pct: number, status: string) => void
+): Promise<PaddleLineOut[]> {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return Promise.reject(new Error('Canvas 2D context unavailable.'));
+  }
+
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const rgbaCopy = new Uint8ClampedArray(imgData.data);
+  const worker = getOcrWorker();
+  const jobId = nextOcrJobId++;
+
+  return new Promise<PaddleLineOut[]>((resolve, reject) => {
+    pendingJobs.set(jobId, { resolve, reject, onProgress });
+    worker.postMessage(
+      {
+        type: 'OCR',
+        jobId,
+        width: canvas.width,
+        height: canvas.height,
+        rgba: rgbaCopy.buffer,
+      },
+      [rgbaCopy.buffer]
+    );
+  });
 }
 
 function loadImageFromSource(source: Blob | File | string): Promise<HTMLImageElement> {
@@ -79,33 +160,6 @@ function drawResizedToCanvas(
   return canvas;
 }
 
-/**
- * Produces a high-contrast grayscale canvas tuned for Tesseract OCR on printed book pages.
- */
-function buildOcrPreprocessCanvas(colorCanvas: HTMLCanvasElement): HTMLCanvasElement {
-  const w = colorCanvas.width;
-  const h = colorCanvas.height;
-  const out = document.createElement('canvas');
-  out.width = w;
-  out.height = h;
-  const ctx = out.getContext('2d');
-  if (!ctx) return colorCanvas;
-
-  ctx.drawImage(colorCanvas, 0, 0);
-  const imgData = ctx.getImageData(0, 0, w, h);
-  const data = imgData.data;
-
-  // Mild contrast stretch around paper luminance so print pops without destroying anti-aliasing
-  for (let i = 0; i < data.length; i += 4) {
-    const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-    const stretched = Math.max(0, Math.min(255, (lum - 128) * 1.32 + 132));
-    data[i] = stretched;
-    data[i + 1] = stretched;
-    data[i + 2] = stretched;
-  }
-  ctx.putImageData(imgData, 0, 0);
-  return out;
-}
 
 /**
  * Masks out OCR text bounding boxes and finds the largest contiguous artwork region on the page.
@@ -298,79 +352,118 @@ export async function cropRegionFromDataUrl(
   return cropRegionFromCanvas(canvas, bbox);
 }
 
+export interface ScanPageOptions {
+  onProgress?: (pct: number, status: string) => void;
+  customQuad?: PageQuad;
+  enhanceMode?: PageEnhanceMode;
+}
+
+export async function reprocessPageVisualsOnly(
+  rawPhotoDataUrl: string,
+  quad: PageQuad,
+  enhanceMode: PageEnhanceMode,
+  illustrationBbox?: BboxNorm
+): Promise<{
+  photoDataUrl: string;
+  illustrationDataUrl?: string;
+  imageWidth: number;
+  imageHeight: number;
+}> {
+  const img = await loadImageFromSource(rawPhotoDataUrl);
+  const rawCanvas = drawResizedToCanvas(img, 1600);
+  const { processedCanvas } = processPageCanvas(rawCanvas, {
+    customQuad: quad,
+    enhanceMode,
+    maxDimension: 1400,
+  });
+
+  const photoDataUrl = processedCanvas.toDataURL('image/jpeg', 0.86);
+  const illustrationDataUrl = illustrationBbox
+    ? cropRegionFromCanvas(processedCanvas, illustrationBbox)
+    : undefined;
+
+  return {
+    photoDataUrl,
+    illustrationDataUrl,
+    imageWidth: processedCanvas.width,
+    imageHeight: processedCanvas.height,
+  };
+}
+
 export async function scanPageImage(
   source: Blob | File | HTMLVideoElement | string,
-  onProgress?: (pct: number, status: string) => void
+  onProgressOrOptions?: ((pct: number, status: string) => void) | ScanPageOptions
 ): Promise<DraftScannedPage> {
+  const options: ScanPageOptions =
+    typeof onProgressOrOptions === 'function'
+      ? { onProgress: onProgressOrOptions }
+      : onProgressOrOptions ?? {};
+
+  const { onProgress, customQuad, enhanceMode = 'digital' } = options;
+
+  onProgress?.(6, 'Flattening page & cleaning lighting...');
+
   const element =
     source instanceof HTMLVideoElement ? source : await loadImageFromSource(source);
-  const colorCanvas = drawResizedToCanvas(element, 1400);
-  const photoDataUrl = colorCanvas.toDataURL('image/jpeg', 0.84);
-  const ocrCanvas = buildOcrPreprocessCanvas(colorCanvas);
+  // Capture slightly higher res raw buffer so cropped books stay crisp after perspective warp
+  const rawCanvas = drawResizedToCanvas(element, 1600);
+  const rawPhotoDataUrl =
+    typeof source === 'string' && source.startsWith('data:image')
+      ? source
+      : rawCanvas.toDataURL('image/jpeg', 0.86);
 
-  progressSubscriber = (pct, status) => {
+  const {
+    processedCanvas: colorCanvas,
+    quad: detectedQuad,
+    autoCropped,
+    enhanceMode: appliedMode,
+  } = processPageCanvas(rawCanvas, {
+    customQuad,
+    enhanceMode,
+    maxDimension: 1400,
+  });
+
+  const photoDataUrl = colorCanvas.toDataURL('image/jpeg', 0.86);
+
+  const lines = await runPaddleOcrOnCanvas(colorCanvas, (pct, status) => {
     onProgress?.(pct, status);
-  };
+  });
 
-  let words: WordToken[] = [];
-  let rawLines: string[] = [];
+  const extractedWords: WordToken[] = [];
+  const rawLines: string[] = [];
 
-  try {
-    const worker = await getOcrWorker();
-    const result = await worker.recognize(ocrCanvas, {}, { blocks: true, text: true });
+  for (const line of lines) {
+    const lineTokens: string[] = [];
+    const validLineWords = line.words.filter((wd) => {
+      const clean = wd.text.trim();
+      return clean.length > 0 && /[a-zA-Z0-9]/.test(clean);
+    });
 
-    const extractedWords: WordToken[] = [];
-    const linesText: string[] = [];
-    const w = colorCanvas.width;
-    const h = colorCanvas.height;
+    validLineWords.forEach((wd, idx) => {
+      const display = wd.text.trim();
+      const normalized = normalizeWord(display);
+      if (!normalized && !/[a-zA-Z0-9]/.test(display)) return;
 
-    const blocks = result.data.blocks ?? [];
-    for (const block of blocks) {
-      for (const paragraph of block.paragraphs ?? []) {
-        for (const line of paragraph.lines ?? []) {
-          const lineTokens: string[] = [];
-          const validLineWords = (line.words ?? []).filter((wd) => {
-            const clean = wd.text.trim();
-            return clean.length > 0 && wd.confidence >= 22 && /[a-zA-Z0-9]/.test(clean);
-          });
+      const { chunks, isSightWord } = segmentWordPhonics(normalized || display);
+      lineTokens.push(display);
+      extractedWords.push({
+        index: extractedWords.length,
+        text: display,
+        normalized: normalized || display.toLowerCase(),
+        bbox: wd.bbox,
+        phonicsChunks: chunks,
+        isSightWord,
+        lineBreakAfter: idx === validLineWords.length - 1,
+      });
+    });
 
-          validLineWords.forEach((wd, idx) => {
-            const display = wd.text.trim();
-            const normalized = normalizeWord(display);
-            if (!normalized && !/[a-zA-Z0-9]/.test(display)) return;
-
-            const { chunks, isSightWord } = segmentWordPhonics(normalized || display);
-            const bbox: BboxNorm = {
-              x0: Math.max(0, Math.round((wd.bbox.x0 / w) * 1000)),
-              y0: Math.max(0, Math.round((wd.bbox.y0 / h) * 1000)),
-              x1: Math.min(1000, Math.round((wd.bbox.x1 / w) * 1000)),
-              y1: Math.min(1000, Math.round((wd.bbox.y1 / h) * 1000)),
-            };
-
-            lineTokens.push(display);
-            extractedWords.push({
-              index: extractedWords.length,
-              text: display,
-              normalized: normalized || display.toLowerCase(),
-              bbox,
-              phonicsChunks: chunks,
-              isSightWord,
-              lineBreakAfter: idx === validLineWords.length - 1,
-            });
-          });
-
-          if (lineTokens.length > 0) {
-            linesText.push(lineTokens.join(' '));
-          }
-        }
-      }
+    if (lineTokens.length > 0) {
+      rawLines.push(lineTokens.join(' '));
     }
-
-    words = extractedWords;
-    rawLines = linesText;
-  } finally {
-    progressSubscriber = null;
   }
+
+  const words: WordToken[] = extractedWords;
+
 
   const illustrationBbox = detectIllustrationBbox(
     colorCanvas,
@@ -383,6 +476,10 @@ export async function scanPageImage(
   return {
     tempId: crypto.randomUUID(),
     photoDataUrl,
+    rawPhotoDataUrl,
+    pageQuad: detectedQuad,
+    enhanceMode: appliedMode,
+    autoCropped,
     illustrationDataUrl,
     illustrationBbox,
     imageWidth: colorCanvas.width,
